@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnablePressuredExit</key>
+	<true/>
+	<key>KeepAlive</key>
+	<false/>
+	<key>Label</key>
+	<string>com.apple.companionfindlocallyd</string>
+	<key>LaunchEvents</key>
+	<dict>
+		<key>com.apple.notifyd.matching</key>
+		<dict>
+			<key>com.apple.mobile.keybagd.first_unlock</key>
+			<dict>
+				<key>Notification</key>
+				<string>com.apple.mobile.keybagd.first_unlock</string>
+			</dict>
+			<key>com.apple.nanoregistry.devicedidpair</key>
+			<dict>
+				<key>Notification</key>
+				<string>com.apple.nanoregistry.devicedidpair</string>
+			</dict>
+			<key>com.apple.nanoregistry.devicedidunpair</key>
+			<dict>
+				<key>Notification</key>
+				<string>com.apple.nanoregistry.devicedidunpair</string>
+			</dict>
+			<key>com.apple.nanoregistry.watchdidbecomeactive</key>
+			<dict>
+				<key>Notification</key>
+				<string>com.apple.nanoregistry.watchdidbecomeactive</string>
+			</dict>
+		</dict>
+	</dict>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.companionfindlocallyd</key>
+		<true/>
+		<key>com.apple.findmylocaldevice</key>
+		<true/>
+		<key>com.apple.private.alloy.findmylocaldevice-idswake</key>
+		<true/>
+	</dict>
+	<key>ProcessType</key>
+	<string>Adaptive</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/PrivateFrameworks/NanoLeash.framework/companionfindlocallyd</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>UserName</key>
+	<string>mobile</string>
+</dict>
+</plist>

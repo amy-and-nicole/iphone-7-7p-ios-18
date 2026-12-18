@@ -1,0 +1,32 @@
+# Watch jobs (SE 2 18.6.2 Bridge stack), appended to launchreg.cmd by run.tool with WATCH=1. The plists are the SE 2 18.6.2
+# ones (build_watch18.sh step 6, Disabled removed) plus the 17 port's NTKFaceSnapshotService and wcd.
+system /usr/share/launchreg/watch/com.apple.NPKCompanionAgent.plist
+system /usr/share/launchreg/watch/com.apple.activitysharingd.plist
+system /usr/share/launchreg/watch/com.apple.addressbooksyncd.plist
+system /usr/share/launchreg/watch/com.apple.appconduitd.plist
+system /usr/share/launchreg/watch/com.apple.brook.brookcompaniond.plist
+system /usr/share/launchreg/watch/com.apple.bulletindistributord.plist
+system /usr/share/launchreg/watch/com.apple.companionappd.plist
+system /usr/share/launchreg/watch/com.apple.companioncamerad.plist
+system /usr/share/launchreg/watch/com.apple.companionfindlocallyd.plist
+system /usr/share/launchreg/watch/com.apple.companionmessagesd.plist
+system /usr/share/launchreg/watch/com.apple.eventkitsyncd.plist
+system /usr/share/launchreg/watch/com.apple.nanoappregistryd.plist
+system /usr/share/launchreg/watch/com.apple.nanobackupd.plist
+system /usr/share/launchreg/watch/com.apple.nanomapscd.plist
+system /usr/share/launchreg/watch/com.apple.nanomediaremotelinkagent.plist
+system /usr/share/launchreg/watch/com.apple.nanonewscd.plist
+system /usr/share/launchreg/watch/com.apple.nanophone.plist
+system /usr/share/launchreg/watch/com.apple.nanoprefsyncd.2.plist
+system /usr/share/launchreg/watch/com.apple.nanoregistryd.plist
+system /usr/share/launchreg/watch/com.apple.nanoregistrylaunchd.plist
+system /usr/share/launchreg/watch/com.apple.nanotimekitcompaniond.plist
+system /usr/share/launchreg/watch/com.apple.nanoweatherprefsd.plist
+system /usr/share/launchreg/watch/com.apple.nptocompaniond.plist
+system /usr/share/launchreg/watch/com.apple.pairedsyncd.plist
+system /usr/share/launchreg/watch/com.apple.pairedunlockd.plist
+system /usr/share/launchreg/watch/com.apple.remotemediaservicesd.plist
+system /usr/share/launchreg/watch/com.apple.screenshotsyncd.plist
+system /usr/share/launchreg/watch/com.apple.subridged.plist
+system /usr/share/launchreg/watch/com.apple.wcd.plist
+system /usr/share/launchreg/watch/com.apple.NTKFaceSnapshotService.plist

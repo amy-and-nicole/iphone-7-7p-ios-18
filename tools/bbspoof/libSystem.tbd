@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-ios ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1345.120.2
+exports:
+  - targets:     [ arm64-ios ]
+    symbols:     [ _strcmp, _strlen, _memcpy, _open, _read, _close, _sysctlbyname, _syslog, _dlsym, _dlopen,
+                   _mmap, _mprotect, _vsnprintf, _mach_vm_protect, _mach_task_self_, _sys_icache_invalidate, _getprogname, _dup2, __dyld_get_image_vmaddr_slide, __dyld_image_count, __dyld_get_image_name, __dyld_get_image_header, __dyld_register_func_for_add_image, _pthread_create, _sleep, __NSConcreteGlobalBlock, _write, _snprintf ]
+...

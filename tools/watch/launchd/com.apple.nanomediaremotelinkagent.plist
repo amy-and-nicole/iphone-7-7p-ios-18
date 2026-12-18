@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnablePressuredExit</key>
+	<false/>
+	<key>EnableTransactions</key>
+	<true/>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>NSRunningFromLaunchd</key>
+		<string>1</string>
+	</dict>
+	<key>KeepAlive</key>
+	<dict>
+		<key>AfterInitialDemand</key>
+		<true/>
+		<key>Crashed</key>
+		<true/>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>Label</key>
+	<string>com.apple.nanomediaremotelinkagent</string>
+	<key>LaunchEvents</key>
+	<dict>
+		<key>com.apple.notifyd.matching</key>
+		<dict>
+			<key>com.apple.MediaRemote.nowPlayingApplicationDidChange</key>
+			<dict>
+				<key>Notification</key>
+				<string>com.apple.MediaRemote.nowPlayingApplicationDidChange</string>
+			</dict>
+			<key>com.apple.MediaRemote.nowPlayingApplicationIsPlayingDidChange</key>
+			<dict>
+				<key>Notification</key>
+				<string>com.apple.MediaRemote.nowPlayingApplicationIsPlayingDidChange</string>
+			</dict>
+			<key>com.apple.MediaRemote.nowPlayingInfoDidChange</key>
+			<dict>
+				<key>Notification</key>
+				<string>com.apple.MediaRemote.nowPlayingInfoDidChange</string>
+			</dict>
+		</dict>
+	</dict>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.NanoAudioControl</key>
+		<true/>
+		<key>com.apple.private.alloy.audiocontrol.music-idswake</key>
+		<true/>
+		<key>com.apple.private.alloy.mediaremote-idswake</key>
+		<true/>
+	</dict>
+	<key>POSIXSpawnType</key>
+	<string>Interactive</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/nanomediaremotelinkagent</string>
+	</array>
+	<key>UserName</key>
+	<string>mobile</string>
+</dict>
+</plist>

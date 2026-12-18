@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-ios ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1345.120.2
+exports:
+  - targets:     [ arm64-ios ]
+    symbols:     [ _write, _read, _open, _close, _fsync, _stat, _mkdir, _snprintf, _strlen, _strncmp, _strcmp, _strstr, _strchr, _strrchr, _lseek, _fsctl, ___error, _stackshot_config_create, _stackshot_config_set_pid, _stackshot_config_set_flags, _stackshot_capture_with_config, _stackshot_config_get_stackshot_buffer, _stackshot_config_get_stackshot_size, _stackshot_config_dealloc, _usleep, _sleep, _sync, _reboot, _kill, _waitpid, _posix_spawn, _posix_spawn_file_actions_init, _posix_spawn_file_actions_destroy, _posix_spawn_file_actions_addopen, _posix_spawn_file_actions_adddup2, _opendir, _readdir, _closedir, _exit, ___stack_chk_fail, ___stack_chk_guard ]
+...

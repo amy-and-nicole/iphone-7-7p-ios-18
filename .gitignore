@@ -1,0 +1,5 @@
+.DS_Store
+deps
+temp
+boot_*
+artifacts/portssh_key*
