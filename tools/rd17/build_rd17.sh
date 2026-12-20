@@ -13,13 +13,37 @@
 set -e
 here=${0:A:h}
 run=${here:h:h}
+OS_NAME="$(uname -s)"
+if [[ "$OS_NAME" == Darwin ]]; then
+	IS_DARWIN=1
+	img4="$run/deps/SSHRD_Script/Darwin/img4"
+	fsize() { stat -f %z "$1"; }
+	sha256f() { shasum -a 256 "$1" | cut -c1-16; }
+	tar_clean() { tar --no-mac-metadata --no-xattrs --no-acls "$@"; }
+else
+	IS_DARWIN=
+	path=("$run/tools/linux" $path)
+	if [[ -x "$run/deps/SSHRD_Script/Linux/img4" ]]; then img4="$run/deps/SSHRD_Script/Linux/img4"; else img4="$(command -v img4)"; fi
+	fsize() { stat -c %s "$1"; }
+	sha256f() { sha256sum "$1" | cut -c1-16; }
+	tar_clean() { tar "$@"; }
+fi
 src="${SRC:-$run/deps/ramdisk17_update.im4p}"
-img4="$run/deps/SSHRD_Script/Darwin/img4"
 hfs="$run/deps/bin/hfsplus"
+[[ ! -x "$hfs" ]] && command -v hfsplus > /dev/null 2>&1 && hfs="$(command -v hfsplus)"
 out="${OUT:-$run/deps/rd17.dmg}"
 work=$(mktemp -d)
 img=
-trap '[[ -n "$img" ]] && hdiutil detach "$img" -force > /dev/null 2>&1; rm -rf "$work"' EXIT
+mnt_active=
+cleanup() {
+	if [[ -n "$IS_DARWIN" ]]; then
+		[[ -n "$img" ]] && hdiutil detach "$img" -force > /dev/null 2>&1 || true
+	elif [[ -n "$mnt_active" ]]; then
+		fusermount3 -u "$mnt_active" 2> /dev/null || fusermount -u "$mnt_active" 2> /dev/null || umount "$mnt_active" 2> /dev/null || true
+	fi
+	rm -rf "$work"
+}
+trap cleanup EXIT
 
 [[ -s "$src" ]] || { echo "missing $src"; exit 1 }
 [[ -x "$hfs" ]] || { echo "missing $hfs"; exit 1 }
@@ -35,19 +59,32 @@ codesign -f -s - -i com.apple.restored_update --entitlements "$here/rd17ents.pli
 fi
 [[ -s "$here/rd17payload" ]] || { echo "missing $here/rd17payload (COMPILE=1 REAL_SPLIT=1 to build it)"; exit 1 }
 
-# 1. Apple's ramdisk -> tar (owners from the image: mount with owners on)
+# 1. Apple's ramdisk -> tar
 "$img4" -i "$src" -o "$work/apple.dmg" > /dev/null
 file "$work/apple.dmg" | grep -q 'Apple File System' || { echo 'unexpected ramdisk format'; exit 1 }
 mkdir "$work/mnt"
-img=$(hdiutil attach -readonly -nobrowse -owners on -imagekey diskimage-class=CRawDiskImage -mountpoint "$work/mnt" "$work/apple.dmg" 2> /dev/null | awk 'NR==1{print $1}')
-tar --no-mac-metadata --no-xattrs --no-acls -cf "$work/rd.tar" -C "$work/mnt" \
-	--exclude ./usr/standalone/firmware --exclude ./usr/lib/updaters --exclude ./usr/local/bin/restored_update \
-	--exclude ./private/etc/master.passwd --exclude ./.fseventsd .
-hdiutil detach "$img" > /dev/null; img=
-# master.passwd is root-only (600): read it through an owners-off mount, re-added below as root 600
-img=$(hdiutil attach -readonly -nobrowse -imagekey diskimage-class=CRawDiskImage -mountpoint "$work/mnt" "$work/apple.dmg" 2> /dev/null | awk 'NR==1{print $1}')
-cp "$work/mnt/private/etc/master.passwd" "$work/master.passwd"
-hdiutil detach "$img" > /dev/null; img=
+if [[ -n "$IS_DARWIN" ]]; then
+	img=$(hdiutil attach -readonly -nobrowse -owners on -imagekey diskimage-class=CRawDiskImage -mountpoint "$work/mnt" "$work/apple.dmg" 2> /dev/null | awk 'NR==1{print $1}')
+	tar_clean -cf "$work/rd.tar" -C "$work/mnt" \
+		--exclude ./usr/standalone/firmware --exclude ./usr/lib/updaters --exclude ./usr/local/bin/restored_update \
+		--exclude ./private/etc/master.passwd --exclude ./.fseventsd .
+	hdiutil detach "$img" > /dev/null; img=
+	# master.passwd is root-only (600): read it through an owners-off mount, re-added below as root 600
+	img=$(hdiutil attach -readonly -nobrowse -imagekey diskimage-class=CRawDiskImage -mountpoint "$work/mnt" "$work/apple.dmg" 2> /dev/null | awk 'NR==1{print $1}')
+	cp "$work/mnt/private/etc/master.passwd" "$work/master.passwd"
+	hdiutil detach "$img" > /dev/null; img=
+else
+	path=("$run/tools/linux" "$run/artifacts/tools" $path)
+	command -v apfs-fuse > /dev/null 2>&1 || { echo 'missing apfs-fuse (needed to read the APFS ramdisk on Linux)'; exit 1 }
+	apfs-fuse "$work/apple.dmg" "$work/mnt" > /dev/null
+	mnt_active="$work/mnt"
+	tar_clean -cf "$work/rd.tar" -C "$work/mnt/root" \
+		--exclude ./usr/standalone/firmware --exclude ./usr/lib/updaters --exclude ./usr/local/bin/restored_update \
+		--exclude ./private/etc/master.passwd --exclude ./.fseventsd .
+	cp "$work/mnt/root/private/etc/master.passwd" "$work/master.passwd"
+	fusermount3 -u "$work/mnt" 2> /dev/null || fusermount -u "$work/mnt" 2> /dev/null || umount "$work/mnt" 2> /dev/null
+	mnt_active=
+fi
 
 # 2. staging tree on the Mac (owned by me; owners fixed in step 4): Apple's files + payload + extras
 mkdir "$work/stage"
@@ -94,19 +131,34 @@ ln -s /mnt7 "$work/stage/private/xarts"
 make_hfs()   # <size MB> -> $work/rd.dmg filled, unmounted
 {
 	rm -f "$work/rd.dmg"
-	dd if=/dev/zero of="$work/rd.dmg" bs=1m count=$1 2> /dev/null
-	img=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$work/rd.dmg" 2> /dev/null | awk 'NR==1{print $1}')
-	newfs_hfs -s -v rd17 "${img/disk/rdisk}" > /dev/null
-	hdiutil detach "$img" > /dev/null
-	img=$(hdiutil attach -nobrowse -imagekey diskimage-class=CRawDiskImage -mountpoint "$work/mnt" "$work/rd.dmg" 2> /dev/null | awk 'NR==1{print $1}')
-	ditto --hfsCompression --noextattr --noqtn --noacl "$work/stage" "$work/mnt"
-	used_kb=$(df -k "$work/mnt" | awk 'NR==2{print $3}')
-	sync
-	hdiutil detach "$img" > /dev/null; img=
+	if [[ -n "$IS_DARWIN" ]]; then
+		dd if=/dev/zero of="$work/rd.dmg" bs=1m count=$1 2> /dev/null
+		img=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$work/rd.dmg" 2> /dev/null | awk 'NR==1{print $1}')
+		newfs_hfs -s -v rd17 "${img/disk/rdisk}" > /dev/null
+		hdiutil detach "$img" > /dev/null
+		img=$(hdiutil attach -nobrowse -imagekey diskimage-class=CRawDiskImage -mountpoint "$work/mnt" "$work/rd.dmg" 2> /dev/null | awk 'NR==1{print $1}')
+		ditto --hfsCompression --noextattr --noqtn --noacl "$work/stage" "$work/mnt"
+		used_kb=$(df -k "$work/mnt" | awk 'NR==2{print $3}')
+		sync
+		hdiutil detach "$img" > /dev/null; img=
+	else
+		command -v mkfs.hfsplus > /dev/null 2>&1 || { echo 'missing mkfs.hfsplus (install hfsprogs)'; exit 1 }
+		dd if=/dev/zero of="$work/rd.dmg" bs=1M count=$1 2> /dev/null
+		mkfs.hfsplus -s -v rd17 "$work/rd.dmg" > /dev/null
+		# Add files using hfsplus (no root/sudo needed!)
+		"$hfs" "$work/rd.dmg" addall "$work/stage" / > /dev/null
+		used_kb=$(du -sk "$work/stage" | awk '{print $1}')
+	fi
 }
-make_hfs 260
-size_mb=$(( used_kb / 1024 * 110 / 100 + 12 ))
-make_hfs $size_mb
+if [[ -n "$IS_DARWIN" ]]; then
+	make_hfs 260
+	size_mb=$(( used_kb / 1024 * 110 / 100 + 12 ))
+	make_hfs $size_mb
+else
+	used_kb=$(du -sk "$work/stage" | awk '{print $1}')
+	size_mb=$(( used_kb / 1024 * 115 / 100 + 20 ))
+	make_hfs $size_mb
+fi
 echo "HFSX image: $size_mb MB, $(( used_kb / 1024 )) MB used"
 [[ "$(xxd -l 4 -p "$work/rd.dmg")" == 00000000 ]] || { echo 'boot block not zero'; exit 1 }
 
@@ -121,23 +173,25 @@ done < "$work/paths.txt"
 "$hfs" "$work/rd.dmg" chown 0:80 var > /dev/null 2>&1 || true
 echo "chowned $n entries to root"
 
-# 4b. check with the macOS HFS driver, owners on
-img=$(hdiutil attach -readonly -nobrowse -owners on -imagekey diskimage-class=CRawDiskImage -mountpoint "$work/mnt" "$work/rd.dmg" 2> /dev/null | awk 'NR==1{print $1}')
-[[ -n "$img" ]] || { echo 'built image does not mount'; exit 1 }
-for f in sbin/launchd usr/lib/dyld usr/local/bin/rd17payload System/Library/LaunchDaemons/com.apple.rd17.plist System/Library/Filesystems/apfs.fs/apfs_migrator \
-	System/Library/LaunchDaemons/com.apple.restored_update.plist sbin/mount_apfs sbin/mount_tmpfs sbin/umount
-do
-	ls -lnL "$work/mnt/$f" | awk -v f="$f" '{ if ($3 != 0) { print "NOT ROOT-OWNED: " f; exit 1 } }'
-done
-nonroot=$(find "$work/mnt" -mindepth 1 ! -type l ! -user 0 2> /dev/null | grep -v -E '/\.(fseventsd|Trashes|HFS\+ Private|journal)' | head -5)
-[[ -z "$nonroot" ]] || { echo "not root-owned: $nonroot"; exit 1 }
-ls -lnO "$work/mnt/System/Library/Frameworks/Foundation.framework/Foundation"
-plutil -p "$work/mnt/System/Library/LaunchDaemons/com.apple.restored_update.plist" | grep -A2 ProgramArguments
-cmp -s "$here/rd17payload" "$work/mnt/usr/local/bin/rd17payload" || { echo 'payload mismatch in image'; exit 1 }
-ls -l "$work/mnt/cores/ploosh" "$work/mnt/cores/usr/lib/dyld"
-echo "files: $(find "$work/mnt" | wc -l | tr -d ' ') (apple: $(tar -tf "$work/rd.tar" | wc -l | tr -d ' ') in tar)"
-hdiutil detach "$img" > /dev/null; img=
+# 4b. check with the macOS HFS driver, owners on (skipped on Linux)
+if [[ -n "$IS_DARWIN" ]]; then
+	img=$(hdiutil attach -readonly -nobrowse -owners on -imagekey diskimage-class=CRawDiskImage -mountpoint "$work/mnt" "$work/rd.dmg" 2> /dev/null | awk 'NR==1{print $1}')
+	[[ -n "$img" ]] || { echo 'built image does not mount'; exit 1 }
+	for f in sbin/launchd usr/lib/dyld usr/local/bin/rd17payload System/Library/LaunchDaemons/com.apple.rd17.plist System/Library/Filesystems/apfs.fs/apfs_migrator \
+		System/Library/LaunchDaemons/com.apple.restored_update.plist sbin/mount_apfs sbin/mount_tmpfs sbin/umount
+	do
+		ls -lnL "$work/mnt/$f" | awk -v f="$f" '{ if ($3 != 0) { print "NOT ROOT-OWNED: " f; exit 1 } }'
+	done
+	nonroot=$(find "$work/mnt" -mindepth 1 ! -type l ! -user 0 2> /dev/null | grep -v -E '/\.(fseventsd|Trashes|HFS\+ Private|journal)' | head -5)
+	[[ -z "$nonroot" ]] || { echo "not root-owned: $nonroot"; exit 1 }
+	ls -lnO "$work/mnt/System/Library/Frameworks/Foundation.framework/Foundation"
+	plutil -p "$work/mnt/System/Library/LaunchDaemons/com.apple.restored_update.plist" | grep -A2 ProgramArguments
+	cmp -s "$here/rd17payload" "$work/mnt/usr/local/bin/rd17payload" || { echo 'payload mismatch in image'; exit 1 }
+	ls -l "$work/mnt/cores/ploosh" "$work/mnt/cores/usr/lib/dyld"
+	echo "files: $(find "$work/mnt" | wc -l | tr -d ' ') (apple: $(tar -tf "$work/rd.tar" | wc -l | tr -d ' ') in tar)"
+	hdiutil detach "$img" > /dev/null; img=
+fi
 
 mkdir -p "${out:h}"
 mv "$work/rd.dmg" "$out"
-echo "built $out ($(stat -f %z "$out") bytes, sha256 $(shasum -a 256 "$out" | cut -c1-16))"
+echo "built $out ($(fsize "$out") bytes, sha256 $(sha256f "$out"))"

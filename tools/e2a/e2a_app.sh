@@ -5,6 +5,7 @@
 set -e
 src=${1%/}; out=${2%/}
 here=${0:A:h}
+[[ "$(uname -s)" != Darwin ]] && path=("${here:h}/linux" $path)
 app="$out/${src:t}"
 rm -rf "$app"; mkdir -p "$out"; cp -R "$src" "$app"
 ents_dir=$(mktemp -d)
@@ -22,7 +23,7 @@ for f in $bins; do
 	mv -f "$f.e2a" "$f"; chmod 755 "$f"
 	# a bundle's main executable is signed through its bundle (seals Info.plist + resources)
 	b=${f:h}
-	if [[ -f "$b/Info.plist" && "$(/usr/libexec/PlistBuddy -c 'print CFBundleExecutable' "$b/Info.plist" 2>/dev/null)" == "${f:t}" ]]; then
+	if [[ -f "$b/Info.plist" && "$(PlistBuddy -c 'print CFBundleExecutable' "$b/Info.plist" 2>/dev/null | sed -e 's/^"//' -e 's/"$//')" == "${f:t}" ]]; then
 		tgt=$b
 	else
 		tgt=$f

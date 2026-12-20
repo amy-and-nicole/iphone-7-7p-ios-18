@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Pure-Python Linux replacement for khanhduytran0/devicetree-repack.
+
+Reads the JSON produced by devicetree-parse (and modified by dt_add17.py /
+dt_add18.py) and writes a binary Apple IODeviceTree file.
+"""
+import base64
+import json
+import re
+import struct
+import sys
+
+KPROP_NAME_LENGTH = 32
+
+
+def align4_pad(b):
+    rem = len(b) & 3
+    return b if rem == 0 else b + b'\x00' * (4 - rem)
+
+
+def decode_value(prop):
+    length = prop.get('length', 0)
+    disp = prop.get('disp', 0)
+    val = prop['value']
+
+    if isinstance(val, int):
+        if length == 8:
+            raw = struct.pack('<Q', val & 0xFFFFFFFFFFFFFFFF)
+        elif length == 2:
+            raw = struct.pack('<H', val & 0xFFFF)
+        elif length == 1:
+            raw = struct.pack('<B', val & 0xFF)
+        else:
+            raw = struct.pack('<I', val & 0xFFFFFFFF)
+        return raw, len(raw)
+
+    if isinstance(val, list):
+        raw = bytes(val)
+        return raw, len(raw)
+
+    if isinstance(val, str):
+        if disp == 1:
+            raw = val.encode('utf-8') + b'\x00'
+            if length > len(raw):
+                raw += b'\x00' * (length - len(raw))
+            return raw, length if length >= len(raw) else len(raw)
+        if disp == 0:
+            raw = base64.b64decode(val)
+            return raw, len(raw)
+        # Fallback for hex strings or plain strings
+        if len(val) == length * 2 and all(c in '0123456789abcdefABCDEF' for c in val):
+            raw = bytes.fromhex(val)
+            return raw, len(raw)
+        raw = val.encode('utf-8') + b'\x00'
+        return raw, len(raw)
+
+    raise ValueError(f"unsupported value for property {prop.get('name')}: {type(val)}")
+
+
+def pack_node(node, out):
+    props = [e for e in node if isinstance(e, dict)]
+    children = [e for e in node if isinstance(e, list)]
+    out.extend(struct.pack('<II', len(props), len(children)))
+    for p in props:
+        name_bytes = p['name'].encode('ascii')[:KPROP_NAME_LENGTH]
+        name_bytes = name_bytes.ljust(KPROP_NAME_LENGTH, b'\x00')
+        raw_val, length = decode_value(p)
+        flags = int(p.get('flags', 0)) & 1
+        out.extend(name_bytes)
+        out.extend(struct.pack('<I', (length & 0x7FFFFFFF) | (flags << 31)))
+        out.extend(align4_pad(raw_val))
+    for child in children:
+        pack_node(child, out)
+
+
+def main(argv):
+    if len(argv) < 2:
+        sys.exit('usage: devicetree-repack <in.json> <out.bin>')
+    with open(argv[0], 'r', encoding='utf-8') as f:
+        text = f.read()
+    text = re.sub(r',(\s*[}\]])', r'\1', text)
+    doc = json.loads(text)
+    tree = doc['device-tree']
+    out = bytearray()
+    pack_node(tree, out)
+    with open(argv[1], 'wb') as f:
+        f.write(out)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
