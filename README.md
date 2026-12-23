@@ -21,6 +21,7 @@ The script picks the right kernel, device tree and modem setup for each board.
 
 - An iPhone 7 / 7 Plus on **iOS 15.8.8** (build `19H422`), set up and activated, with **no passcode and no Touch ID**. Your data on 15 is kept: 18 goes on a new system volume next to it.
 - A Mac with the Xcode Command Line Tools (clang, python3). Apple silicon Macs also need Rosetta.
+- **Or Linux (x86_64)** — see [Linux support](#linux-support) below.
 - A Lightning cable.
 - About 20 GB of free disk space for the first run's downloads.
 
@@ -55,6 +56,48 @@ Useful options (all listed in the header of `run.tool`):
 | `CELL_ONLY=1`   | reinstall just the cellular setup on an installed system   |
 | `KC_ONLY=1`     | replace just the kernelcache                               |
 | `SSH_INSTALL=1` | (re)install Wi-Fi SSH (port 2222)                          |
+| `IPSW_CACHE=<dir>` | local IPSW / extracted-member cache directory (default: `deps/ipsw_cache`) |
+| `CACHE_IPSW=1`  | also cache large downloaded `.dmg` / `.aea` files in `IPSW_CACHE` |
+| `PONGO_FILE=<path>` | boot a custom PongoOS image (e.g. `artifacts/Pongo_512m.bin`) |
+
+## Linux support
+
+Linux x86_64 is supported via:
+- Prebuilt Linux x86_64 binaries in `artifacts/tools/` (`apfs-fuse`, `apfsutil`, `iBootpatch2` from `crystall1nedev/ipad6-ipados18` `ssv-patch`, `lzvn`, `openra1n` from `asdfugil/openra1n` `ipad6`, and chunked `pongoterm`).
+- Pure-Python compatibility shims in `tools/linux/` (`codesign`, `plutil`, `lsbom`, `devicetree-parse`, `devicetree-repack`, and streaming `pbzx`+`YAA1`+`links.txt` extractor `ota_extract.py`).
+- `artifacts/Pongo_512m.bin`: PongoOS with `UPLOADSZ_MAX` raised from 128 MB to 512 MB so the uncompressed Linux-built `rd17.dmg` (~253 MB) uploads without macOS `ditto --hfsCompression`.
+
+### Host tools required on Linux
+
+`zsh`, `python3`, `curl`, `unzip`, `tar`, `ssh`, `scp`, `sshpass`, `irecovery`, `iproxy`, `gaster`, `img4`, `pzb`, `PlistBuddy`, `dmg2img`, `hfsplus`, `mkfs.hfsplus`, `fusermount3`, `xxd`, `sha256sum`, `openssl`, `df`, and `ldid` (for signing via `tools/linux/codesign`).
+
+Run the non-destructive smoke tests to check your setup:
+
+```bash
+./tools/linux/smoke_test.sh
+```
+
+### Running on Linux
+
+1. **Start `usbmuxd` with `-p` (`--no-preflight`)** in a separate terminal so `iproxy` can see the SSH ramdisk (older `usbmuxd` 1.1.1 hides devices whose `lockdownd` preflight fails):
+   ```bash
+   sudo systemctl stop usbmuxd
+   sudo usbmuxd -f -v -p
+   ```
+2. **Install** (put env vars *after* `sudo` so `sudo` doesn't strip them):
+   ```bash
+   sudo CACHE_IPSW=1 ./run.tool
+   ```
+3. **One-time Data+User split (`RD17`)**: pass the 512 MB PongoOS image:
+   ```bash
+   sudo RD17=1 PONGO_FILE=artifacts/Pongo_512m.bin ./run.tool
+   ```
+4. **Subsequent boots** use the normal 2 MB `ramdisk.dmg`:
+   ```bash
+   sudo ./run.tool
+   ```
+
+> **Note:** On Arch Linux, `PlistBuddy` wraps printed strings in double quotes and requires capitalized subcommands (`Print`, `Set`, `Add`, `Delete`) with `-c` before the plist path; `run.tool` handles this automatically via `pb_print`.
 
 ## What works / what doesn't
 
