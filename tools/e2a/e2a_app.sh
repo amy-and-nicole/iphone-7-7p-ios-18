@@ -23,7 +23,7 @@ for f in $bins; do
 	mv -f "$f.e2a" "$f"; chmod 755 "$f"
 	# a bundle's main executable is signed through its bundle (seals Info.plist + resources)
 	b=${f:h}
-	if [[ -f "$b/Info.plist" && "$(PlistBuddy -c 'print CFBundleExecutable' "$b/Info.plist" 2>/dev/null | sed -e 's/^"//' -e 's/"$//')" == "${f:t}" ]]; then
+	if [[ -f "$b/Info.plist" && "$(PlistBuddy -c 'Print CFBundleExecutable' "$b/Info.plist" 2>/dev/null | sed -e 's/^"//' -e 's/"$//')" == "${f:t}" ]]; then
 		tgt=$b
 	else
 		tgt=$f

@@ -245,6 +245,7 @@ function dmg_umount
 [[ -n "$SEP_FILE" ]] && SEP_FILE="${SEP_FILE:A}"
 [[ -n "$IMAGES18" ]] && IMAGES18="${IMAGES18:A}"
 [[ -n "$IPSW_CACHE" ]] && IPSW_CACHE="${IPSW_CACHE:A}"
+[[ -n "$PONGO_FILE" ]] && PONGO_FILE="${PONGO_FILE:A}"
 cd "${0:A:h}"
 P="$PWD"
 
@@ -286,6 +287,12 @@ boot_args='-v wdt=-1 wlan.factory=1'
 p1_flags=0x4000001
 [[ -n "$BOOT_ARGS" ]] && boot_args="$BOOT_ARGS"
 
+if [[ -n "$IS_LINUX" && -d "$P/temp" ]]; then
+	# Unmount any leftover apfs-fuse mountpoints before rm -rf temp (otherwise rm traverses them)
+	for _fm in "$P/temp"/*.fuse(N/) "$P/temp"/*/*.fuse(N/); do
+		fusermount3 -u "$_fm" 2> /dev/null || fusermount -u "$_fm" 2> /dev/null || umount "$_fm" 2> /dev/null || true
+	done
+fi
 rm -rf "$P/temp"
 mkdir -p "$P/temp"
 pushd "$P/temp" > /dev/null
@@ -907,21 +914,35 @@ function get_se2_18_files
 	[[ -e "$d/.complete" ]] && return
 	free_gb=$(( $(df -k "$deps_path" | awk 'NR == 2 { print $4 }') / 1024 / 1024 ))
 	(( free_gb >= 20 )) || { user_message "the iPhone SE 2 iOS 18 files need about 20 GB free while fetching; only $free_gb GB free"; exit 1 }
-	rm -rf "${d:?}"
-	mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
-
 	if [[ -n "$SE2_OTA" ]]
 	then
 		ota="$SE2_OTA"
+		rm -rf "${d:?}"
+		mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
+	elif [[ -s "$d/ota.zip" && $(file_size "$d/ota.zip") == $ota_se2_18_size ]]
+	then
+		ota="$d/ota.zip"
+		user_message 'reusing existing deps/se2_18/ota.zip (6.6 GB)'
+		rm -rf "$d/root" "$d/apps" "$d/x" "$d/aea_out" "$d/mnt" "$d/root.dmg" "$d/root.dmg.aea"
+		mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
 	else
+		rm -rf "${d:?}"
+		mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
 		ota="$d/ota.zip"
 		user_message 'fetching the iPhone SE 2 18.7.8 OTA, 6.6 GB (deleted once the needed files are copied)'
 		curl -L --fail -o "$ota" "$ota_se2_18" || { user_message 'SE 2 18.7.8 OTA download failed'; exit 1 }
 	fi
+	get_ipsw_tool
 	[[ $(file_size "$ota") == $ota_se2_18_size ]] || { user_message "$ota is not the SE 2 18.7.8 OTA (size)"; exit 1 }
 	user_message 'extracting the iPhone files from the SE 2 18.7.8 OTA'
-	ipsw ota extract --confirm --pattern "$se2_18_pattern" -o "$d/x" "$ota" > "$d/ota_extract.log" 2>&1 \
-		|| { user_message "SE 2 OTA extract failed (see $d/ota_extract.log)"; exit 1 }
+	if [[ -n "$IS_LINUX" ]]; then
+		mkdir -p "$d/x/se2_18"
+		python3 -I "$P/tools/linux/ota_extract.py" "$ota" "$se2_18_pattern" "$d/x/se2_18" > "$d/ota_extract.log" 2>&1 \
+			|| { user_message "SE 2 OTA extract failed (see $d/ota_extract.log)"; exit 1 }
+	else
+		ipsw ota extract --confirm --pattern "$se2_18_pattern" -o "$d/x" "$ota" > "$d/ota_extract.log" 2>&1 \
+			|| { user_message "SE 2 OTA extract failed (see $d/ota_extract.log)"; exit 1 }
+	fi
 	local x=("$d/x"/*(/N))
 	(( ${#x} == 1 )) || { user_message 'SE 2 OTA extract: unexpected output layout'; exit 1 }
 	tar_clean -cf - -C "$x[1]" -T "$artifacts_path/se2_files_18.txt" | tar -xf - -C "$d/root" \
@@ -994,6 +1015,7 @@ function get_watch18
 {
 	local d="$deps_path/se2_18"
 	[[ -e "$d/watch/.complete" ]] && return
+	get_ipsw_tool
 	user_message 'fetching the iPhone SE 2 18.6.2 root image for the Watch app (deleted once it is built)'
 	zip_get "$ipsw_se2_18" "$se2_18_root" "$d/root.dmg.aea"
 	mkdir -p "$d/aea_out"
@@ -1159,13 +1181,13 @@ function build_overlay
 	cp "$src/$cm/$model_dir/AVCaptureSession.plist" AVCaptureSession.plist
 	if [[ $size == 7 ]]
 	then
-		PlistBuddy AVCaptureSession.plist -c 'add AVCaptureDevices:0:stillImageNoiseReductionAndFusionScheme integer 2' 2> /dev/null || true
-		PlistBuddy AVCaptureSession.plist -c 'add AVCaptureDevices:1:stillImageNoiseReductionAndFusionScheme integer 2' 2> /dev/null || true
+		PlistBuddy -c 'Add AVCaptureDevices:0:stillImageNoiseReductionAndFusionScheme integer 2' AVCaptureSession.plist 2> /dev/null || true
+		PlistBuddy -c 'Add AVCaptureDevices:1:stillImageNoiseReductionAndFusionScheme integer 2' AVCaptureSession.plist 2> /dev/null || true
 	else
-		PlistBuddy AVCaptureSession.plist -c 'add AVCaptureDevices:0:stillImageNoiseReductionAndFusionScheme integer 2' 2> /dev/null || true
-		PlistBuddy AVCaptureSession.plist -c 'add AVCaptureDevices:2:PortraitEffectsMatteMainImageDownscalingFactor integer 2' 2> /dev/null || true
-		PlistBuddy AVCaptureSession.plist -c 'delete AVCaptureDevices:2:MultiStream:AVCaptureDeviceFormats:12MP:StereoFusionSupported' 2> /dev/null || true
-		PlistBuddy AVCaptureSession.plist -c 'add AVCaptureDevices:3:stillImageNoiseReductionAndFusionScheme integer 2' 2> /dev/null || true
+		PlistBuddy -c 'Add AVCaptureDevices:0:stillImageNoiseReductionAndFusionScheme integer 2' AVCaptureSession.plist 2> /dev/null || true
+		PlistBuddy -c 'Add AVCaptureDevices:2:PortraitEffectsMatteMainImageDownscalingFactor integer 2' AVCaptureSession.plist 2> /dev/null || true
+		PlistBuddy -c 'Delete AVCaptureDevices:2:MultiStream:AVCaptureDeviceFormats:12MP:StereoFusionSupported' AVCaptureSession.plist 2> /dev/null || true
+		PlistBuddy -c 'Add AVCaptureDevices:3:stillImageNoiseReductionAndFusionScheme integer 2' AVCaptureSession.plist 2> /dev/null || true
 	fi
 	# 17 names each device by uniqueName instead of 15's uniqueID/modelID/position/localizedName (tools/camfix/plist17.py)
 	python3 -I "$P/tools/camfix/plist17.py" AVCaptureSession.plist AVCaptureSession.plist > /dev/null || { user_message 'camera plist conversion failed'; exit 1 }
@@ -1191,7 +1213,7 @@ function build_overlay
 	mkdir -p "$stage/$act/$model_dir"
 	cp "rootmnt/$act/J171/firebreak-Configuration.plist" "$stage/$act/$model_dir/"
 	for kv in ACTFrameWidth:4032 ACTFrameHeight:3024 ACTPanoramaMaxWidth:16382; do
-		PlistBuddy "$stage/$act/$model_dir/firebreak-Configuration.plist" -c "set ${kv%%:*} ${kv#*:}" || { user_message 'panorama plist failed'; exit 1 }
+		PlistBuddy -c "Set ${kv%%:*} ${kv#*:}" "$stage/$act/$model_dir/firebreak-Configuration.plist" || { user_message 'panorama plist failed'; exit 1 }
 	done
 
 	# audio: 15's VirtualAudio.plugin (routing info for the iPhone 7 / 7 Plus) and Nicole's feature flags to load
@@ -1199,8 +1221,8 @@ function build_overlay
 	mkdir -p "$stage/Library/Audio/Plug-Ins/HAL" "$stage/System/Library/FeatureFlags/Domain"
 	cp -a "$src/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin" "$stage/Library/Audio/Plug-Ins/HAL/"
 	cp rootmnt/System/Library/FeatureFlags/Domain/VirtualAudio.plist VirtualAudio.plist
-	PlistBuddy VirtualAudio.plist -c 'delete siri_ducking_for_speaker' 2> /dev/null || true
-	PlistBuddy VirtualAudio.plist -c 'delete siri_recording_flexibility' 2> /dev/null || true
+	PlistBuddy -c 'Delete siri_ducking_for_speaker' VirtualAudio.plist 2> /dev/null || true
+	PlistBuddy -c 'Delete siri_recording_flexibility' VirtualAudio.plist 2> /dev/null || true
 	cp VirtualAudio.plist "$stage/System/Library/FeatureFlags/Domain/"
 	# iMessage keys: with KyberInTheSEPRegisteredKeys / KyberInTheSEPRatchetingKeys on, MessageProtection's
 	# TetraKEM1024Key.init() makes a SecureEnclave.Kyber1024 key, which the 17 sepOS can't, so identityservicesd traps
@@ -2039,7 +2061,7 @@ function boot_device
 		fi
 		sleep 5
 
-		local st="$(irecovery -q 2> /dev/null | tr '\n' ' ')"
+		local st="$(irecovery -q 2> /dev/null | tr '\n' ' ' || true)"
 		if [[ "$st" != *'MODE: DFU'* ]]
 		then
 			user_message "something went wrong with pwndfu, please retry (irecovery -q: $st)"
@@ -2051,7 +2073,7 @@ function boot_device
 		yolo_err="$(irecovery -f "$persistent_path/llb.img4" 2>&1 1>/dev/null)" || true
 		sleep 5
 
-		st="$(irecovery -q 2> /dev/null | tr '\n' ' ')"
+		st="$(irecovery -q 2> /dev/null | tr '\n' ' ' || true)"
 		if [[ "$st" != *'MODE: DFU'* ]]
 		then
 			user_message "something went wrong with yolodfu, please retry"
@@ -2066,7 +2088,8 @@ function boot_device
 		break
 	done
 
-	"$palera1n_bin" -f -p -k Pongo.bin
+	local pongo_img="${PONGO_FILE:-Pongo.bin}"
+	"$palera1n_bin" -f -p -k "$pongo_img"
 
 	local sep_stage="/send sep_racer
 modload
