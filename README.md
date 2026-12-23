@@ -63,13 +63,14 @@ Useful options (all listed in the header of `run.tool`):
 ## Linux support
 
 Linux x86_64 is supported via:
-- Prebuilt Linux x86_64 binaries in `artifacts/tools/` (`apfs-fuse`, `apfsutil`, `iBootpatch2` from `crystall1nedev/ipad6-ipados18` `ssv-patch`, `lzvn`, `openra1n` from `asdfugil/openra1n` `ipad6`, and chunked `pongoterm`).
+- Prebuilt Linux x86_64 binaries in `artifacts/tools/linux/` (`apfs-fuse`, `apfsutil`, `iBootpatch2` from `crystall1nedev/ipad6-ipados18` `ssv-patch`, static `ldid` v2.1.5-procursus8, `lzvn`, `openra1n` from `asdfugil/openra1n` `ipad6`, and chunked `pongoterm`).
+- Original macOS universal binaries are preserved intact in `artifacts/tools/mac/` so macOS stays 100% compatible.
 - Pure-Python compatibility shims in `tools/linux/` (`codesign`, `plutil`, `lsbom`, `devicetree-parse`, `devicetree-repack`, and streaming `pbzx`+`YAA1`+`links.txt` extractor `ota_extract.py`).
 - `artifacts/Pongo_512m.bin`: PongoOS with `UPLOADSZ_MAX` raised from 128 MB to 512 MB so the uncompressed Linux-built `rd17.dmg` (~253 MB) uploads without macOS `ditto --hfsCompression`.
 
 ### Host tools required on Linux
 
-`zsh`, `python3`, `curl`, `unzip`, `tar`, `ssh`, `scp`, `sshpass`, `irecovery`, `iproxy`, `gaster`, `img4`, `pzb`, `PlistBuddy`, `dmg2img`, `hfsplus`, `mkfs.hfsplus`, `fusermount3`, `xxd`, `sha256sum`, `openssl`, `df`, and `ldid` (for signing via `tools/linux/codesign`).
+`zsh`, `python3`, `curl`, `unzip`, `tar`, `ssh`, `scp`, `sshpass`, `irecovery`, `iproxy`, `gaster`, `img4`, `pzb`, `PlistBuddy`, `dmg2img`, `hfsplus`, `mkfs.hfsplus`, `fusermount3`, `xxd`, `sha256sum`, `openssl`, `df`. (`ldid` is already bundled statically in `artifacts/tools/linux/ldid`.)
 
 Run the non-destructive smoke tests to check your setup:
 

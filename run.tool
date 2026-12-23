@@ -109,11 +109,13 @@ if [[ "$OS_NAME" == Darwin ]]; then
 	IS_DARWIN=1
 	IS_LINUX=
 	sshrd_os=Darwin
+	tools_os=mac
 	palera1n_bin=palera1n-macos-universal
 else
 	IS_DARWIN=
 	IS_LINUX=1
 	sshrd_os=Linux
+	tools_os=linux
 	case "$(uname -m)" in
 		x86_64)  palera1n_bin=palera1n-linux-x86_64 ;;
 		aarch64) palera1n_bin=palera1n-linux-arm64 ;;
@@ -594,15 +596,35 @@ function check_and_get_deps
 		done
 	fi
 
-	for f in "$artifacts_path/kernelcache.im4p" \
-	         "$artifacts_path/kernelcache_qc.im4p" \
-	         "$artifacts_path/thermal monitor/D20AP-Info.plist" \
-	         "$artifacts_path/thermal monitor/D21AP-Info.plist" \
-	         "$artifacts_path/tools/openra1n" \
-	         "$artifacts_path/tools/iBootpatch2" \
-	         "$artifacts_path/tools/pongoterm" \
-	         "$artifacts_path/tools/devicetree-parse" \
-	         "$artifacts_path/tools/devicetree-repack"
+	local host_tools="$artifacts_path/tools/$tools_os"
+	if [[ -n "$IS_LINUX" ]]; then
+		local req_inputs=(
+			"$artifacts_path/kernelcache.im4p"
+			"$artifacts_path/kernelcache_qc.im4p"
+			"$artifacts_path/thermal monitor/D20AP-Info.plist"
+			"$artifacts_path/thermal monitor/D21AP-Info.plist"
+			"$host_tools/openra1n"
+			"$host_tools/iBootpatch2"
+			"$host_tools/pongoterm"
+			"$host_tools/apfs-fuse"
+			"$host_tools/ldid"
+			"$P/tools/linux/devicetree-parse"
+			"$P/tools/linux/devicetree-repack"
+		)
+	else
+		local req_inputs=(
+			"$artifacts_path/kernelcache.im4p"
+			"$artifacts_path/kernelcache_qc.im4p"
+			"$artifacts_path/thermal monitor/D20AP-Info.plist"
+			"$artifacts_path/thermal monitor/D21AP-Info.plist"
+			"$host_tools/openra1n"
+			"$host_tools/iBootpatch2"
+			"$host_tools/pongoterm"
+			"$host_tools/devicetree-parse"
+			"$host_tools/devicetree-repack"
+		)
+	fi
+	for f in $req_inputs
 	do
 		[[ -e "$f" ]] || { user_message "missing input: $f"; exit 1 }
 	done
@@ -612,14 +634,14 @@ function check_and_get_deps
 		user_message 'making the SSH key for the phone (artifacts/portssh_key)'
 		ssh-keygen -q -t ed25519 -N '' -C iphone-port -f "$artifacts_path/portssh_key" || { user_message 'ssh-keygen failed'; exit 1 }
 	fi
-	clear_xattr "$artifacts_path/tools"
-	chmod +x "$artifacts_path/tools/"*
+	clear_xattr "$host_tools"
+	chmod +x "$host_tools/"*
 
-	# our tools first; on Linux tools/linux comes before artifacts/tools so Python devicetree shims win over Mach-O binaries
+	# our tools first
 	if [[ -n "$IS_LINUX" ]]; then
-		path=("$P/tools/linux" "$artifacts_path/tools" "$deps_path/SSHRD_Script/$sshrd_os" "$deps_path" $path)
+		path=("$P/tools/linux" "$host_tools" "$deps_path/SSHRD_Script/$sshrd_os" "$deps_path" $path)
 	else
-		path=("$artifacts_path/tools" "$deps_path/SSHRD_Script/$sshrd_os" "$deps_path" /usr/libexec $path)
+		path=("$host_tools" "$deps_path/SSHRD_Script/$sshrd_os" "$deps_path" /usr/libexec $path)
 	fi
 
 	if [[ ! -e "$deps_path/.complete" ]]
@@ -708,13 +730,13 @@ function check_and_get_deps
 	cp "$deps_path/Pongo.bin" "$deps_path/sep_racer" "$deps_path/checkra1n-kpf-pongo" "$deps_path/ramdisk.dmg" "$deps_path/binpack.dmg" .
 
 	if [[ -n "$IS_LINUX" ]]; then
-		path=("$P/tools/linux" "$artifacts_path/tools" "$PWD/SSHRD_Script/$sshrd_os" "$deps_path" ${path:#$deps_path/SSHRD_Script/$sshrd_os})
+		path=("$P/tools/linux" "$host_tools" "$PWD/SSHRD_Script/$sshrd_os" "$deps_path" ${path:#$deps_path/SSHRD_Script/$sshrd_os})
 		for tool in img4 iBoot64Patcher irecovery gaster iproxy sshpass pzb
 		do
 			command -v $tool > /dev/null 2>&1 || { user_message "missing $tool (install it or place it in SSHRD_Script/Linux)"; exit 1 }
 		done
 	else
-		path=("$artifacts_path/tools" "$PWD/SSHRD_Script/$sshrd_os" "$deps_path" ${path:#$deps_path/SSHRD_Script/$sshrd_os})
+		path=("$host_tools" "$PWD/SSHRD_Script/$sshrd_os" "$deps_path" ${path:#$deps_path/SSHRD_Script/$sshrd_os})
 		for tool in img4 iBoot64Patcher irecovery gaster iproxy sshpass pzb
 		do
 			[[ "$(command -v $tool)" == "$PWD/SSHRD_Script/$sshrd_os/$tool" ]] || { user_message "missing $tool in SSHRD_Script"; exit 1 }
@@ -1868,9 +1890,9 @@ function build_boot_files
 	iBoot64Patcher llb.bin llb2.bin
 	# iBootpatch2 (the 16 script's modded build): local boot, kernelcachd/devicetred/EVA names, and -RF also turns off the
 	# system-volume-auth-blob (SSV) check, so the LLB still boots after "remove iOS 15 completely" wipes disk0s1s1
-	if [[ -n "$IS_LINUX" ]] && is_macho_file "$artifacts_path/tools/iBootpatch2"; then
-		if [[ "$(command -v iBootpatch2 2>/dev/null)" == "$artifacts_path/tools/iBootpatch2" ]] || ! command -v iBootpatch2 > /dev/null 2>&1; then
-			user_message 'Linux: artifacts/tools/iBootpatch2 is a macOS binary. Build the SSV fork of iBootpatch2 for Linux and place it in artifacts/tools/iBootpatch2 (or on PATH).'
+	if [[ -n "$IS_LINUX" ]] && is_macho_file "$artifacts_path/tools/linux/iBootpatch2"; then
+		if [[ "$(command -v iBootpatch2 2>/dev/null)" == "$artifacts_path/tools/linux/iBootpatch2" ]] || ! command -v iBootpatch2 > /dev/null 2>&1; then
+			user_message 'Linux: artifacts/tools/linux/iBootpatch2 is a macOS binary. Build the SSV fork of iBootpatch2 for Linux and place it in artifacts/tools/linux/iBootpatch2 (or on PATH).'
 			exit 1
 		fi
 	fi
@@ -2053,7 +2075,7 @@ function boot_device
 	do
 		user_dfu_helper
 
-		if [[ -n "$IS_LINUX" ]] && is_macho_file "$artifacts_path/tools/openra1n"; then
+		if [[ -n "$IS_LINUX" ]] && is_macho_file "$artifacts_path/tools/linux/openra1n"; then
 			gaster pwn > /dev/null || true
 			gaster reset > /dev/null 2>&1 || true
 		else
@@ -2104,9 +2126,9 @@ overlay
 "
 	[[ -n "$rd_file" ]] && overlay_stage=   # Apple's ramdisk as root (RD17): no palera1n binpack
 
-	if [[ -n "$IS_LINUX" ]] && is_macho_file "$artifacts_path/tools/pongoterm"; then
-		if [[ "$(command -v pongoterm 2>/dev/null)" == "$artifacts_path/tools/pongoterm" ]] || ! command -v pongoterm > /dev/null 2>&1; then
-			user_message 'Linux: artifacts/tools/pongoterm is a macOS binary. Build pongoterm from palera1n/PongoOS for Linux and place it in artifacts/tools/pongoterm (or on PATH).'
+	if [[ -n "$IS_LINUX" ]] && is_macho_file "$artifacts_path/tools/linux/pongoterm"; then
+		if [[ "$(command -v pongoterm 2>/dev/null)" == "$artifacts_path/tools/linux/pongoterm" ]] || ! command -v pongoterm > /dev/null 2>&1; then
+			user_message 'Linux: artifacts/tools/linux/pongoterm is a macOS binary. Build pongoterm from palera1n/PongoOS for Linux and place it in artifacts/tools/linux/pongoterm (or on PATH).'
 			exit 1
 		fi
 	fi

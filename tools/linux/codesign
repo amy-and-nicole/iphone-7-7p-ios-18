@@ -37,14 +37,17 @@ CS_HASHTYPE_SHA384 = 4
 
 
 def find_ldid():
+    here = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.dirname(os.path.dirname(here))
+    cands = [os.path.join(repo_root, 'artifacts', 'tools', 'linux', 'ldid')]
     p = shutil.which('ldid')
     if p:
-        return p
-    for cand in (
-        '/home/nestor/.local/share/meow/tools/theos/toolchain/linux/iphone/bin/ldid',
-        '/usr/local/bin/ldid',
-        '/usr/bin/ldid',
-    ):
+        cands.append(p)
+    theos = os.environ.get('THEOS')
+    if theos:
+        cands.append(os.path.join(theos, 'toolchain', 'linux', 'iphone', 'bin', 'ldid'))
+    cands += ['/usr/local/bin/ldid', '/usr/bin/ldid']
+    for cand in cands:
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
     return None

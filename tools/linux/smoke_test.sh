@@ -28,12 +28,21 @@ for p in tools/linux/plutil tools/linux/lsbom tools/linux/codesign tools/linux/d
 	check "py_compile $p" python3 -m py_compile "$p"
 done
 
-echo "=== 3. Native Linux binaries in artifacts/tools ==="
-for b in apfs-fuse apfsutil iBootpatch2 lzvn pongoterm; do
-	if [[ -x "artifacts/tools/$b" ]] && file -b "artifacts/tools/$b" | grep -q 'ELF.*x86-64'; then
-		ok "artifacts/tools/$b (ELF x86-64)"
+echo "=== 3. Native Linux binaries in artifacts/tools/linux ==="
+for b in apfs-fuse apfsutil iBootpatch2 ldid lzvn openra1n pongoterm; do
+	if [[ -x "artifacts/tools/linux/$b" ]] && file -b "artifacts/tools/linux/$b" | grep -q 'ELF.*x86-64'; then
+		ok "artifacts/tools/linux/$b (ELF x86-64)"
 	else
-		fail "artifacts/tools/$b (missing or not ELF x86-64)"
+		fail "artifacts/tools/linux/$b (missing or not ELF x86-64)"
+	fi
+done
+
+echo "=== 3b. Original macOS binaries preserved in artifacts/tools/mac ==="
+for b in devicetree-parse devicetree-repack iBootpatch2 lzvn openra1n pongoterm; do
+	if [[ -x "artifacts/tools/mac/$b" ]] && file -b "artifacts/tools/mac/$b" | grep -q 'Mach-O'; then
+		ok "artifacts/tools/mac/$b (Mach-O)"
+	else
+		fail "artifacts/tools/mac/$b (missing or not Mach-O)"
 	fi
 done
 
@@ -45,8 +54,8 @@ done
 echo "=== 5. lzvn encode/decode round-trip ==="
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-if ./artifacts/tools/lzvn -e run.tool "$work/t.lzvn" > /dev/null 2>&1 \
-	&& ./artifacts/tools/lzvn -d "$work/t.lzvn" "$work/t.out" > /dev/null 2>&1 \
+if ./artifacts/tools/linux/lzvn -e run.tool "$work/t.lzvn" > /dev/null 2>&1 \
+	&& ./artifacts/tools/linux/lzvn -d "$work/t.lzvn" "$work/t.out" > /dev/null 2>&1 \
 	&& cmp -s run.tool "$work/t.out"; then
 	ok "lzvn round-trip on run.tool"
 else

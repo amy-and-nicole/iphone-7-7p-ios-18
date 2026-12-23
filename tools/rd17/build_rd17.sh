@@ -74,7 +74,7 @@ if [[ -n "$IS_DARWIN" ]]; then
 	cp "$work/mnt/private/etc/master.passwd" "$work/master.passwd"
 	hdiutil detach "$img" > /dev/null; img=
 else
-	path=("$run/tools/linux" "$run/artifacts/tools" $path)
+	path=("$run/tools/linux" "$run/artifacts/tools/linux" $path)
 	command -v apfs-fuse > /dev/null 2>&1 || { echo 'missing apfs-fuse (needed to read the APFS ramdisk on Linux)'; exit 1 }
 	apfs-fuse "$work/apple.dmg" "$work/mnt" > /dev/null
 	mnt_active="$work/mnt"

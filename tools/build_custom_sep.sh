@@ -29,11 +29,11 @@ set -eo pipefail
 here="${0:A:h}"
 if [[ "$(uname -s)" == Darwin ]]; then
 	sshrd_bin="$here/../deps/SSHRD_Script/Darwin"
-	path=("$here/../artifacts/tools" "$sshrd_bin" $path)
+	path=("$here/../artifacts/tools/mac" "$sshrd_bin" $path)
 	fsize() { stat -f %z "$1"; }
 else
 	sshrd_bin="$here/../deps/SSHRD_Script/Linux"
-	path=("$here/../tools/linux" "$here/../artifacts/tools" "$sshrd_bin" $path)
+	path=("$here/../tools/linux" "$here/../artifacts/tools/linux" "$sshrd_bin" $path)
 	fsize() { stat -c %s "$1"; }
 fi
 

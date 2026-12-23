@@ -1,10 +1,14 @@
 #!/bin/zsh
-# Build artifacts/tools/lzvn (native on Linux; universal arm64 + x86_64 on macOS):
+# Build artifacts/tools/{mac,linux}/lzvn (native on Linux; universal arm64 + x86_64 on macOS):
 # a `lzvn -d|-e <in> <out>` tool on a RAW LZVN stream, as the SEP recipe uses.
 # Wraps Apple's open-source lzfse (lzvn codec). Needs clang or gcc; fetches lzfse 1.0.
 set -eo pipefail
 here="${0:A:h}"
-out="$here/../artifacts/tools/lzvn"
+if [[ "$(uname -s)" == Darwin ]]; then
+	out="$here/../artifacts/tools/mac/lzvn"
+else
+	out="$here/../artifacts/tools/linux/lzvn"
+fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
