@@ -15,6 +15,7 @@
 set -e
 here=${0:A:h}
 tools=${here:h}
+[[ "$(uname -s)" != Darwin ]] && path=("$tools/linux" $path)
 src=${1:A} cimg=${2:A} out=${3:A}
 [[ -d "$src/System" && -d "$cimg" && -n "$out" ]] || { echo "usage: build_watch18.sh <SE 2 18.6.2 files> <cache image dir> <out>"; exit 2 }
 rm -rf "$out"; mkdir -p "$out"
@@ -93,7 +94,7 @@ then
 	sign_bundle "$out/$svc" "$tmp/svc.plist"
 	ents_of "$out/$ntk/nanotimekitcompaniond" "$tmp/ntkd.plist"
 	plutil -convert xml1 "$tmp/ntkd.plist"
-	/usr/libexec/PlistBuddy -c 'Add :com.apple.security.exception.mach-lookup.global-name: string com.apple.NTKFaceSnapshotService' "$tmp/ntkd.plist"
+	PlistBuddy -c 'Add :com.apple.security.exception.mach-lookup.global-name: string com.apple.NTKFaceSnapshotService' "$tmp/ntkd.plist"
 	cp "$tmp/ntkd.bin" "$out/$ntk/nanotimekitcompaniond"
 	codesign -f -s - -i com.apple.nanotimekitcompaniond --entitlements "$tmp/ntkd.plist" --generate-entitlement-der "$out/$ntk/nanotimekitcompaniond" 2> /dev/null
 	codesign -v "$out/$ntk/nanotimekitcompaniond" || { echo 'codesign of nanotimekitcompaniond failed'; exit 1 }
@@ -103,7 +104,7 @@ fi
 
 # 5
 ents_of "$out/Applications/Bridge.app" "$tmp/bridge.plist"
-/usr/libexec/PlistBuddy -c 'Delete :SBAppTags' "$out/Applications/Bridge.app/Info.plist" 2> /dev/null || true
+PlistBuddy -c 'Delete :SBAppTags' "$out/Applications/Bridge.app/Info.plist" 2> /dev/null || true
 sign_bundle "$out/Applications/Bridge.app" "$tmp/bridge.plist"
 
 # 6

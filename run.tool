@@ -73,6 +73,9 @@
 #      IMAGES18=<dir>              take the AEA-decrypted 18.7.12 images from <dir> (file names as in the IPSW minus .aea,
 #                                  e.g. the iPad port's firmware/ipad7_18.7.12_22H390/dmg/22H390__iPad7,11_12) instead
 #                                  of downloading 7.5 GB; hard-linked when on the same volume, else copied
+#      IPSW_CACHE=<dir>            directory to cache IPSW files / extracted members (default: deps/ipsw_cache); any
+#                                  full .ipsw placed there is extracted locally via unzip instead of HTTP range fetch
+#      CACHE_IPSW=1                keep downloaded IPSW members (including large .dmg) in IPSW_CACHE across reinstalls
 #      NO_JOURNAL=1                leave out Journal (SE 2 18.6.2, installed by default)
 #      NO_WATCH=1                  leave out the Watch app (SE 2's 18.6.2; installed by default: app, services, Face Gallery work;
 #                                  pairing untested). Builds deps/se2_18/watch (fetches the 18.6.2 root again if
@@ -101,14 +104,156 @@
 
 set -eo pipefail
 
+OS_NAME="$(uname -s)"
+if [[ "$OS_NAME" == Darwin ]]; then
+	IS_DARWIN=1
+	IS_LINUX=
+	sshrd_os=Darwin
+	tools_os=mac
+	palera1n_bin=palera1n-macos-universal
+else
+	IS_DARWIN=
+	IS_LINUX=1
+	sshrd_os=Linux
+	tools_os=linux
+	case "$(uname -m)" in
+		x86_64)  palera1n_bin=palera1n-linux-x86_64 ;;
+		aarch64) palera1n_bin=palera1n-linux-arm64 ;;
+		*)       palera1n_bin="palera1n-linux-$(uname -m)" ;;
+	esac
+fi
+
+function sha256_file
+{
+	if command -v sha256sum > /dev/null 2>&1; then
+		sha256sum "$1" | awk '{print $1}'
+	else
+		shasum -a 256 "$1" | awk '{print $1}'
+	fi
+}
+
+function file_size
+{
+	if [[ -n "$IS_DARWIN" ]]; then
+		stat -f %z "$1"
+	else
+		stat -c %s "$1"
+	fi
+}
+
+function clear_xattr
+{
+	if [[ -n "$IS_DARWIN" ]]; then
+		xattr -cr "$1" 2> /dev/null || true
+	fi
+}
+
+function sed_inplace
+{
+	if [[ -n "$IS_DARWIN" ]]; then
+		sed -i '' "$@"
+	else
+		sed -i "$@"
+	fi
+}
+
+function tar_clean
+{
+	if [[ -n "$IS_DARWIN" ]]; then
+		tar --no-mac-metadata "$@"
+	else
+		tar "$@"
+	fi
+}
+
+function tar_root
+{
+	if [[ -n "$IS_DARWIN" ]]; then
+		tar --no-mac-metadata --uid 0 --gid 0 --uname root --gname wheel "$@"
+	else
+		tar --owner=0 --group=0 "$@"
+	fi
+}
+
+function tar_root_uid
+{
+	if [[ -n "$IS_DARWIN" ]]; then
+		tar --no-mac-metadata --uid 0 --gid 0 "$@"
+	else
+		tar --owner=0 --group=0 "$@"
+	fi
+}
+
+function is_macho_file
+{
+	[[ -f "$1" ]] && file -b "$1" 2> /dev/null | grep -q 'Mach-O'
+}
+
+function dmg_mount
+{
+	local dmg="$1" mnt="$2"
+	mkdir -p "$mnt"
+	if [[ -n "$IS_DARWIN" ]]; then
+		hdiutil attach -readonly -nobrowse -noautoopen -noverify -mountpoint "$mnt" "$dmg" > /dev/null
+		return $?
+	fi
+	# Linux: try apfs-fuse first for raw APFS containers, GPT-wrapped APFS, and LZFSE-compressed Apple DMG v4
+	if [[ "$(xxd -s 32 -l 4 -p "$dmg" 2> /dev/null)" == '4e585342' ]] \
+		|| ( command -v apfsutil > /dev/null 2>&1 && apfsutil "$dmg" 2> /dev/null | grep -q 'First APFS partition' )
+	then
+		command -v apfs-fuse > /dev/null 2>&1 || { user_message 'missing apfs-fuse (needed to mount APFS DMGs on Linux)'; return 1; }
+		# apfs-fuse exposes the volume root under <dir>/root; mount at <mnt>.fuse and symlink <mnt> -> <abs>.fuse/root
+		rmdir "$mnt" 2> /dev/null || true
+		rm -f "$mnt" 2> /dev/null || true
+		local fuse_dir="${mnt:A}.fuse"
+		mkdir -p "$fuse_dir"
+		apfs-fuse "$dmg" "$fuse_dir" > /dev/null || return 1
+		ln -s "$fuse_dir/root" "$mnt"
+		return 0
+	fi
+	local raw="$dmg"
+	if file -b "$dmg" 2> /dev/null | grep -qiE 'zlib|bzip2|UDIF|DMG'; then
+		command -v dmg2img > /dev/null 2>&1 || { user_message 'missing dmg2img (needed for compressed DMGs on Linux)'; return 1; }
+		raw="${dmg%.dmg}.raw.img"
+		dmg2img -s "$dmg" "$raw" > /dev/null 2>&1 || return 1
+	fi
+	mount -o loop,ro "$raw" "$mnt" > /dev/null 2>&1 || { user_message "failed to mount $dmg (may need root/sudo for loop mount)"; return 1; }
+}
+
+function dmg_umount
+{
+	local mnt="$1"
+	if [[ -n "$IS_DARWIN" ]]; then
+		hdiutil detach "$mnt" -quiet 2> /dev/null || true
+		return 0
+	fi
+	local fuse_dir="${mnt:A}.fuse"
+	if [[ -L "$mnt" && -d "$fuse_dir" ]]; then
+		rm -f "$mnt"
+		fusermount3 -u "$fuse_dir" 2> /dev/null || fusermount -u "$fuse_dir" 2> /dev/null || umount "$fuse_dir" 2> /dev/null || true
+		rmdir "$fuse_dir" 2> /dev/null || true
+		return 0
+	fi
+	if command -v fusermount3 > /dev/null 2>&1 && fusermount3 -u "$mnt" 2> /dev/null; then
+		return 0
+	fi
+	if command -v fusermount > /dev/null 2>&1 && fusermount -u "$mnt" 2> /dev/null; then
+		return 0
+	fi
+	umount "$mnt" 2> /dev/null || true
+}
+
 [[ -n "$KC_FILE" ]] && KC_FILE="${KC_FILE:A}"
 [[ -n "$SEP_FILE" ]] && SEP_FILE="${SEP_FILE:A}"
 [[ -n "$IMAGES18" ]] && IMAGES18="${IMAGES18:A}"
+[[ -n "$IPSW_CACHE" ]] && IPSW_CACHE="${IPSW_CACHE:A}"
+[[ -n "$PONGO_FILE" ]] && PONGO_FILE="${PONGO_FILE:A}"
 cd "${0:A:h}"
 P="$PWD"
 
 artifacts_path="$P/artifacts"          # shipped with the script
 deps_path="$P/deps"                    # downloads cached between runs
+ipsw_cache="${IPSW_CACHE:-$deps_path/ipsw_cache}"   # cached IPSWs and extracted members
 boot_base="$P/boot"                    # persistent per-ECID boot files
 
 # Watch app on by default since 2026-12-11 (NO_WATCH=1 leaves it out; WATCH=1 still accepted). The DT always gets
@@ -118,9 +263,14 @@ if [[ -n "$NO_WATCH" ]]; then WATCH=; else WATCH=1; fi
 
 ipsw_18='https://updates.cdn-apple.com/2026WinterFCS/97c69315-c496-45a3-9112-dca545d5188f/iPad_10.2_18.7.12_22H390_Restore.ipsw'
 # ipsw (blacktop) for the AEA key fetch + decrypt, pinned to the version the iPad port used (sha256 from GitHub's release API)
-ipsw_tool_url='https://github.com/blacktop/ipsw/releases/download/v3.1.754/ipsw_3.1.754_macOS_universal.tar.gz'
-ipsw_tool_sha=5831eb7b7d0cd87770b7d8a87674b2af39d4cc3cabe2c01690ce5a7009ae7c16
 ipsw_tool_ver=3.1.754
+if [[ -n "$IS_DARWIN" ]]; then
+	ipsw_tool_url='https://github.com/blacktop/ipsw/releases/download/v3.1.754/ipsw_3.1.754_macOS_universal.tar.gz'
+	ipsw_tool_sha=5831eb7b7d0cd87770b7d8a87674b2af39d4cc3cabe2c01690ce5a7009ae7c16
+else
+	ipsw_tool_url='https://github.com/blacktop/ipsw/releases/download/v3.1.754/ipsw_3.1.754_linux_x86_64.tar.gz'
+	ipsw_tool_sha=''
+fi
 ipsw_17='https://updates.cdn-apple.com/2024FallFCS/fullrestores/062-78914/A081E8C4-D00A-4FC5-A650-A42EA1726236/iPad_10.2_17.7_21H16_Restore.ipsw'
 ipsw_15_7='https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77496/774C7319-F63C-4C05-9C6C-49F5F0966540/iPhone_4.7_P3_15.8.8_19H422_Restore.ipsw'
 ipsw_15_7p='https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77525/29E86E57-1478-4ABD-BF2F-3CA41EF1CB7E/iPhone_5.5_P3_15.8.8_19H422_Restore.ipsw'
@@ -139,6 +289,12 @@ boot_args='-v wdt=-1 wlan.factory=1'
 p1_flags=0x4000001
 [[ -n "$BOOT_ARGS" ]] && boot_args="$BOOT_ARGS"
 
+if [[ -n "$IS_LINUX" && -d "$P/temp" ]]; then
+	# Unmount any leftover apfs-fuse mountpoints before rm -rf temp (otherwise rm traverses them)
+	for _fm in "$P/temp"/*.fuse(N/) "$P/temp"/*/*.fuse(N/); do
+		fusermount3 -u "$_fm" 2> /dev/null || fusermount -u "$_fm" 2> /dev/null || umount "$_fm" 2> /dev/null || true
+	done
+fi
 rm -rf "$P/temp"
 mkdir -p "$P/temp"
 pushd "$P/temp" > /dev/null
@@ -338,29 +494,75 @@ function ios_scp_to
 	exit 1
 }
 
-# one member of a remote zip (IPSW) over HTTP ranges, with SSHRD_Script's pzb: <url> <member path> <out file>
+# one member of a remote zip (IPSW) over HTTP ranges, with local IPSW / member cache: <url> <member path> <out file>
+# Lookup order:
+#   1. $ipsw_cache/<ipsw_name>/<member> (cached member from an earlier fetch)
+#   2. $ipsw_cache/<ipsw_name>          (full local .ipsw archive, extracted via unzip)
+#   3. HTTP range fetch via pzb (and stored into $ipsw_cache for small files, or all files when CACHE_IPSW=1)
 function zip_get
 {
+	local url="$1" member="$2" out="$3"
+	local base="${url:t}"
+	local cache_file="$ipsw_cache/$base/$member"
+	local local_ipsw="$ipsw_cache/$base"
 	local d="${deps_path:?}/.zip_get"
-	user_message "fetching ${2:t}"
+
+	if [[ -s "$cache_file" ]]; then
+		user_message "cache hit: ${member:t} ($base)"
+		mkdir -p "${out:h}"
+		ln -f "$cache_file" "$out" 2> /dev/null || cp "$cache_file" "$out"
+		return 0
+	fi
+
+	if [[ -s "$local_ipsw" ]]; then
+		user_message "extracting ${member:t} from local $base"
+		rm -rf "${d:?}"; mkdir -p "$d"
+		unzip -q -o "$local_ipsw" "$member" -d "$d" 2> /dev/null || true
+		if [[ -s "$d/$member" ]]; then
+			mkdir -p "${out:h}"
+			mv "$d/$member" "$out"
+			rm -rf "${d:?}"
+			return 0
+		fi
+		rm -rf "${d:?}"
+		user_message "warning: $member not found in local $base, falling back to HTTP"
+	fi
+
+	user_message "fetching ${member:t}"
 	rm -rf "${d:?}"; mkdir -p "$d"
-	( cd "$d" && "$deps_path/SSHRD_Script/Darwin/pzb" -g "$2" "$1" ) || true
-	[[ -s "$d/${2:t}" ]] || { user_message "failed to fetch $2"; exit 1 }
-	mv "$d/${2:t}" "$3"
+	( cd "$d" && { [[ -x "$deps_path/SSHRD_Script/$sshrd_os/pzb" ]] && "$deps_path/SSHRD_Script/$sshrd_os/pzb" -g "$member" "$url" || pzb -g "$member" "$url"; } ) || true
+	[[ -s "$d/${member:t}" ]] || { user_message "failed to fetch $member"; exit 1 }
+
+	# Cache small members (<100 MB) always; cache large ones (.dmg / .aea) when CACHE_IPSW=1
+	local fsz=0
+	fsz="$(file_size "$d/${member:t}")"
+	if [[ -n "$CACHE_IPSW" ]] || (( fsz < 104857600 )); then
+		mkdir -p "${cache_file:h}"
+		ln -f "$d/${member:t}" "$cache_file" 2> /dev/null || cp "$d/${member:t}" "$cache_file" || true
+	fi
+
+	mkdir -p "${out:h}"
+	mv "$d/${member:t}" "$out"
 	rm -rf "${d:?}"
 }
 
 # path of a component in an IPSW for a $spoof identity: manifest_path <key> [Erase|Update] [17|18] (e.g. Cryptex1,SystemOS)
 # 17 (default): the iPad 7 17.7 manifest (sepOS, RD17 ramdisk, 17 DT donor); 18: the iPad 7 18.7.12 one (images, DT, AVE)
+# Note: Linux PlistBuddy wraps printed strings in double quotes; strip them with sed.
+function pb_print
+{
+	PlistBuddy -c "Print $1" "$2" 2> /dev/null | sed -e 's/^"//' -e 's/"$//'
+}
+
 function manifest_path
 {
 	local bm="$deps_path/BuildManifest${3:-17}.plist" i=0 dc rb behavior="${2:-Erase}"
-	while dc="$(PlistBuddy -c "Print :BuildIdentities:$i:Info:DeviceClass" "$bm" 2> /dev/null)"
+	while dc="$(pb_print ":BuildIdentities:$i:Info:DeviceClass" "$bm")" && [[ -n "$dc" ]]
 	do
-		rb="$(PlistBuddy -c "Print :BuildIdentities:$i:Info:RestoreBehavior" "$bm" 2> /dev/null || true)"
+		rb="$(pb_print ":BuildIdentities:$i:Info:RestoreBehavior" "$bm" || true)"
 		if [[ "$dc" == "$spoof" && "$rb" == "$behavior" ]]
 		then
-			PlistBuddy -c "Print :BuildIdentities:$i:Manifest:$1:Info:Path" "$bm"
+			pb_print ":BuildIdentities:$i:Manifest:$1:Info:Path" "$bm"
 			return
 		fi
 		i=$(( i + 1 ))           # (not (( i++ )): status 1 at 0 trips set -e)
@@ -373,82 +575,125 @@ function manifest_path
 
 function check_and_get_deps
 {
-	if [[ $(arch) == arm64 ]] && ! arch -x86_64 true 2> /dev/null
+	if [[ -n "$IS_DARWIN" && $(arch) == arm64 ]] && ! arch -x86_64 true 2> /dev/null
 	then
 		user_message 'please install rosetta and re-run the script'
 		open -b com.apple.OAHSoftwareUpdateApp
 		exit 1
 	fi
 
-	for tool in curl unzip hdiutil df /usr/libexec/PlistBuddy
-	do
-		command -v $tool > /dev/null || { user_message "missing $tool"; exit 1 }
-	done
+	# on Linux, put our compatibility shims (codesign, plutil, lsbom, devicetree-parse/repack) first
+	if [[ -n "$IS_LINUX" ]]; then
+		path=("$P/tools/linux" $path)
+		for tool in curl unzip df python3 PlistBuddy
+		do
+			command -v $tool > /dev/null || { user_message "missing $tool"; exit 1 }
+		done
+	else
+		for tool in curl unzip hdiutil df /usr/libexec/PlistBuddy
+		do
+			command -v $tool > /dev/null || { user_message "missing $tool"; exit 1 }
+		done
+	fi
 
-	for f in "$artifacts_path/kernelcache.im4p" \
-	         "$artifacts_path/kernelcache_qc.im4p" \
-	         "$artifacts_path/thermal monitor/D20AP-Info.plist" \
-	         "$artifacts_path/thermal monitor/D21AP-Info.plist" \
-	         "$artifacts_path/tools/openra1n" \
-	         "$artifacts_path/tools/iBootpatch2" \
-	         "$artifacts_path/tools/pongoterm" \
-	         "$artifacts_path/tools/devicetree-parse" \
-	         "$artifacts_path/tools/devicetree-repack"
+	local host_tools="$artifacts_path/tools/$tools_os"
+	if [[ -n "$IS_LINUX" ]]; then
+		local req_inputs=(
+			"$artifacts_path/kernelcache.im4p"
+			"$artifacts_path/kernelcache_qc.im4p"
+			"$artifacts_path/thermal monitor/D20AP-Info.plist"
+			"$artifacts_path/thermal monitor/D21AP-Info.plist"
+			"$host_tools/openra1n"
+			"$host_tools/iBootpatch2"
+			"$host_tools/pongoterm"
+			"$host_tools/apfs-fuse"
+			"$host_tools/ldid"
+			"$P/tools/linux/devicetree-parse"
+			"$P/tools/linux/devicetree-repack"
+		)
+	else
+		local req_inputs=(
+			"$artifacts_path/kernelcache.im4p"
+			"$artifacts_path/kernelcache_qc.im4p"
+			"$artifacts_path/thermal monitor/D20AP-Info.plist"
+			"$artifacts_path/thermal monitor/D21AP-Info.plist"
+			"$host_tools/openra1n"
+			"$host_tools/iBootpatch2"
+			"$host_tools/pongoterm"
+			"$host_tools/devicetree-parse"
+			"$host_tools/devicetree-repack"
+		)
+	fi
+	for f in $req_inputs
 	do
 		[[ -e "$f" ]] || { user_message "missing input: $f"; exit 1 }
 	done
-	# Wi-Fi SSH key for the installed phone: made here once, private half stays on this Mac (.gitignore)
+	# Wi-Fi SSH key for the installed phone: made here once, private half stays on this host (.gitignore)
 	if [[ ! -s "$artifacts_path/portssh_key.pub" ]]
 	then
 		user_message 'making the SSH key for the phone (artifacts/portssh_key)'
 		ssh-keygen -q -t ed25519 -N '' -C iphone-port -f "$artifacts_path/portssh_key" || { user_message 'ssh-keygen failed'; exit 1 }
 	fi
-	xattr -cr "$artifacts_path/tools"
-	chmod +x "$artifacts_path/tools/"*
+	clear_xattr "$host_tools"
+	chmod +x "$host_tools/"*
 
-	# our tools first, so the user's own irecovery/gaster/img4/palera1n are never picked
-	path=("$artifacts_path/tools" "$deps_path/SSHRD_Script/Darwin" "$deps_path" /usr/libexec $path)
+	# our tools first
+	if [[ -n "$IS_LINUX" ]]; then
+		path=("$P/tools/linux" "$host_tools" "$deps_path/SSHRD_Script/$sshrd_os" "$deps_path" $path)
+	else
+		path=("$host_tools" "$deps_path/SSHRD_Script/$sshrd_os" "$deps_path" /usr/libexec $path)
+	fi
 
 	if [[ ! -e "$deps_path/.complete" ]]
 	then
 		user_prompt_enter 'missing shared dependencies, enter to fetch them'
 
 		# keep what has its own completion check
-		find "$deps_path" -mindepth 1 -maxdepth 1 ! -name 15files ! -name 18images ! -name se2 ! -name se2_18 ! -name bin -exec rm -rf {} + 2> /dev/null || true
+		find "$deps_path" -mindepth 1 -maxdepth 1 ! -name 15files ! -name 18images ! -name se2 ! -name se2_18 ! -name bin ! -name ipsw_cache -exec rm -rf {} + 2> /dev/null || true
 		mkdir -p "$deps_path"
 		pushd "$deps_path" > /dev/null
 
 		user_message 'fetching shared dependencies'
 
-		curl -Lf 'https://github.com/verygenericname/SSHRD_Script/archive/d99ec4a19172b87d80fd9dea25eabf39291425a0.zip' | tar xf -
+		curl -Lf -o sshrd.zip 'https://github.com/verygenericname/SSHRD_Script/archive/d99ec4a19172b87d80fd9dea25eabf39291425a0.zip'
+		unzip -q -o sshrd.zip && rm -f sshrd.zip
 		mv SSHRD_Script-* SSHRD_Script
-		curl -Lf 'https://github.com/verygenericname/sshtars/archive/9f9551a14a268148d920370635e9c1bce33bf49c.zip' | tar xf -
+		curl -Lf -o sshtars.zip 'https://github.com/verygenericname/sshtars/archive/9f9551a14a268148d920370635e9c1bce33bf49c.zip'
+		unzip -q -o sshtars.zip && rm -f sshtars.zip
 		mv sshtars-*/* SSHRD_Script/sshtars
 		rmdir sshtars-*
-		chmod +x SSHRD_Script/Darwin/*
-		# gaster (checkm8 pwn for the SSH ramdisk): built from source at a pinned commit. Its only prebuilt is a nightly.link
-		# CI artifact (also what sshrd.sh falls back to), which stopped resolving (404/500 on 2026-12-08). Needs Xcode CLT.
-		xcrun -sdk macosx -f clang > /dev/null 2>&1 || { user_message 'gaster needs the Xcode command line tools: xcode-select --install'; exit 1 }
-		curl -Lf -o gaster-src.zip 'https://github.com/verygenericname/gaster/archive/d4b98423ee92935ba04646ea41a1ed74a27202a1.zip'
-		unzip -o -q gaster-src.zip
-		make -C gaster-d4b98423ee92935ba04646ea41a1ed74a27202a1 macos > gaster-build.log 2>&1 || { user_message "gaster build failed (see $deps_path/gaster-build.log)"; exit 1 }
-		mv gaster-d4b98423ee92935ba04646ea41a1ed74a27202a1/gaster SSHRD_Script/Darwin/gaster
-		rm -rf gaster-src.zip gaster-d4b98423ee92935ba04646ea41a1ed74a27202a1 gaster-build.log
-		chmod +x SSHRD_Script/Darwin/gaster
+		chmod +x "SSHRD_Script/$sshrd_os/"* 2> /dev/null || true
+		# gaster (checkm8 pwn for the SSH ramdisk): built from source at a pinned commit. On Linux, reuse system gaster if present.
+		if [[ -n "$IS_DARWIN" ]] || ! command -v gaster > /dev/null 2>&1; then
+			if [[ -n "$IS_DARWIN" ]]; then
+				xcrun -sdk macosx -f clang > /dev/null 2>&1 || { user_message 'gaster needs the Xcode command line tools: xcode-select --install'; exit 1 }
+			else
+				command -v clang > /dev/null 2>&1 || command -v gcc > /dev/null 2>&1 || { user_message 'gaster build needs clang or gcc'; exit 1 }
+			fi
+			curl -Lf -o gaster-src.zip 'https://github.com/verygenericname/gaster/archive/d4b98423ee92935ba04646ea41a1ed74a27202a1.zip'
+			unzip -o -q gaster-src.zip
+			local gtarget=
+			[[ -n "$IS_DARWIN" ]] && gtarget=macos
+			make -C gaster-d4b98423ee92935ba04646ea41a1ed74a27202a1 $gtarget > gaster-build.log 2>&1 || { user_message "gaster build failed (see $deps_path/gaster-build.log)"; exit 1 }
+			mkdir -p "SSHRD_Script/$sshrd_os"
+			mv gaster-d4b98423ee92935ba04646ea41a1ed74a27202a1/gaster "SSHRD_Script/$sshrd_os/gaster"
+			rm -rf gaster-src.zip gaster-d4b98423ee92935ba04646ea41a1ed74a27202a1 gaster-build.log
+			chmod +x "SSHRD_Script/$sshrd_os/gaster"
+		fi
 
 		curl -LfO 'https://github.com/asdfugil/ipad6-ipados18/releases/download/2025.11.17/Pongo.bin'
 		curl -LfO 'https://github.com/asdfugil/ipad6-ipados18/releases/download/2025.11.17/ramdisk.dmg'
 		curl -LfO 'https://github.com/asdfugil/ipad6-ipados18/releases/download/2025.11.17/checkra1n-kpf-pongo'
 		curl -LfO 'https://github.com/asdfugil/ipad6-ipados18/releases/download/2025.11.17/binpack.dmg'
 		curl -LfO 'https://sep.lol/files/releases/v1.0.4/046aaa68a518c270f3050363c4ce6e0eab0129797a8a0b711f1e9f526266970c47eb4b482298d620e9b8d6546f764fd3/sep_racer'
-		curl -LfO 'https://github.com/palera1n/palera1n/releases/download/v2.4/palera1n-macos-universal'
-		chmod +x palera1n-macos-universal
+		curl -LfO "https://github.com/palera1n/palera1n/releases/download/v2.4/$palera1n_bin"
+		chmod +x "$palera1n_bin"
 
 		touch .complete
 		popd > /dev/null
 	fi
 
-	chmod +x "$deps_path/SSHRD_Script/Darwin/"*
+	chmod +x "$deps_path/SSHRD_Script/$sshrd_os/"* 2> /dev/null || true
 
 	# small firmware files over HTTP ranges, each fetched once (incremental)
 	[[ -s "$deps_path/BuildManifest17.plist" ]] || zip_get "$ipsw_17" BuildManifest.plist "$deps_path/BuildManifest17.plist"
@@ -484,12 +729,19 @@ function check_and_get_deps
 	chmod -R +x SSHRD_Script
 	cp "$deps_path/Pongo.bin" "$deps_path/sep_racer" "$deps_path/checkra1n-kpf-pongo" "$deps_path/ramdisk.dmg" "$deps_path/binpack.dmg" .
 
-	path=("$artifacts_path/tools" "$PWD/SSHRD_Script/Darwin" "$deps_path" ${path:#$deps_path/SSHRD_Script/Darwin})
-
-	for tool in img4 iBoot64Patcher irecovery gaster iproxy sshpass pzb
-	do
-		[[ "$(command -v $tool)" == "$PWD/SSHRD_Script/Darwin/$tool" ]] || { user_message "missing $tool in SSHRD_Script"; exit 1 }
-	done
+	if [[ -n "$IS_LINUX" ]]; then
+		path=("$P/tools/linux" "$host_tools" "$PWD/SSHRD_Script/$sshrd_os" "$deps_path" ${path:#$deps_path/SSHRD_Script/$sshrd_os})
+		for tool in img4 iBoot64Patcher irecovery gaster iproxy sshpass pzb
+		do
+			command -v $tool > /dev/null 2>&1 || { user_message "missing $tool (install it or place it in SSHRD_Script/Linux)"; exit 1 }
+		done
+	else
+		path=("$host_tools" "$PWD/SSHRD_Script/$sshrd_os" "$deps_path" ${path:#$deps_path/SSHRD_Script/$sshrd_os})
+		for tool in img4 iBoot64Patcher irecovery gaster iproxy sshpass pzb
+		do
+			[[ "$(command -v $tool)" == "$PWD/SSHRD_Script/$sshrd_os/$tool" ]] || { user_message "missing $tool in SSHRD_Script"; exit 1 }
+		done
+	fi
 }
 
 # get_ipsw_tool: deps/bin/ipsw, blacktop's ipsw pinned to $ipsw_tool_ver (universal), checked against GitHub's published
@@ -497,17 +749,23 @@ function check_and_get_deps
 # a user's own ipsw must not be picked up).
 function get_ipsw_tool
 {
+	if [[ -n "$IS_LINUX" ]] && command -v ipsw > /dev/null 2>&1 && ipsw version 2> /dev/null | grep -q "$ipsw_tool_ver"
+	then
+		return
+	fi
 	if [[ ! -x "$deps_path/bin/ipsw" ]]
 	then
 		user_message "fetching ipsw $ipsw_tool_ver (AEA decrypt of the 18 images)"
 		mkdir -p "$deps_path/bin"
 		curl -Lf -o "$deps_path/bin/ipsw.tar.gz" "$ipsw_tool_url" || { user_message 'ipsw download failed'; exit 1 }
-		[[ "$(shasum -a 256 "$deps_path/bin/ipsw.tar.gz" | awk '{print $1}')" == "$ipsw_tool_sha" ]] \
-			|| { rm -f "$deps_path/bin/ipsw.tar.gz"; user_message 'ipsw download: sha256 mismatch'; exit 1 }
+		if [[ -n "$ipsw_tool_sha" ]]; then
+			[[ "$(sha256_file "$deps_path/bin/ipsw.tar.gz")" == "$ipsw_tool_sha" ]] \
+				|| { rm -f "$deps_path/bin/ipsw.tar.gz"; user_message 'ipsw download: sha256 mismatch'; exit 1 }
+		fi
 		tar -xzf "$deps_path/bin/ipsw.tar.gz" -C "$deps_path/bin" ipsw || { user_message 'ipsw tarball has no ipsw'; exit 1 }
 		rm -f "$deps_path/bin/ipsw.tar.gz"
 		chmod +x "$deps_path/bin/ipsw"
-		xattr -c "$deps_path/bin/ipsw" 2> /dev/null || true
+		clear_xattr "$deps_path/bin/ipsw"
 	fi
 	path=("$deps_path/bin" $path)
 	[[ "$(command -v ipsw)" == "$deps_path/bin/ipsw" ]] || { user_message 'deps/bin/ipsw not first on PATH'; exit 1 }
@@ -586,14 +844,14 @@ function check_install_deps
 		user_message 'fetching the iOS 15.8.8 root image again for its iPhone 7 carrier files (deleted after)'
 		mkdir -p "$d15/mnt"
 		zip_get "$url" "$root15" "$d15/root15.dmg"
-		hdiutil attach -readonly -nobrowse -noautoopen -noverify -mountpoint "$d15/mnt" "$d15/root15.dmg" > /dev/null || { user_message 'failed to mount the iOS 15 root image'; exit 1 }
-		trap "hdiutil detach '$d15/mnt' -quiet 2> /dev/null" EXIT
+		dmg_mount "$d15/root15.dmg" "$d15/mnt" || { user_message 'failed to mount the iOS 15 root image'; exit 1 }
+		trap "dmg_umount '$d15/mnt'" EXIT
 		( cd "$d15/mnt" && find . -type f | sed 's|^\./||' | LC_ALL=C grep -E "$cbpat" ) > "$d15/list.txt" || true
 		(( $(wc -l < "$d15/list.txt") > 200 )) || { user_message "only $(wc -l < "$d15/list.txt") carrier files matched in the iOS 15 root image"; exit 1 }
-		tar --no-mac-metadata -cf - -C "$d15/mnt" -T "$d15/list.txt" | tar -xf - -C "$d15/files"
-		hdiutil detach "$d15/mnt" -quiet
+		tar_clean -cf - -C "$d15/mnt" -T "$d15/list.txt" | tar -xf - -C "$d15/files"
+		dmg_umount "$d15/mnt"
 		trap - EXIT
-		rmdir "$d15/mnt"
+		rmdir "$d15/mnt" 2> /dev/null || true
 		rm "$d15/root15.dmg" "$d15/list.txt"
 		touch "$d15/.cb1"
 	fi
@@ -612,16 +870,16 @@ function check_install_deps
 		rm -rf "${d15:?}"
 		mkdir -p "$d15/files" "$d15/mnt"
 		zip_get "$url" "$root15" "$d15/root15.dmg"
-		hdiutil attach -readonly -nobrowse -noautoopen -noverify -mountpoint "$d15/mnt" "$d15/root15.dmg" > /dev/null || { user_message 'failed to mount the iOS 15 root image'; exit 1 }
-		trap "hdiutil detach '$d15/mnt' -quiet 2> /dev/null" EXIT
+		dmg_mount "$d15/root15.dmg" "$d15/mnt" || { user_message 'failed to mount the iOS 15 root image'; exit 1 }
+		trap "dmg_umount '$d15/mnt'" EXIT
 		local pat='^(usr/share/firmware/multitouch/.*|usr/share/firmware/wifi/C-4355__s-C0/.*|System/Library/PrivateFrameworks/CMCapture\.framework/D1[01]1?/(AVCaptureSession|CameraSetup)\.plist|Library/Audio/Plug-Ins/HAL/VirtualAudio\.plugin/.*|Library/Audio/Tunings/D1[01]1?/.*|System/Library/ThermalMonitor/D1[01]1?AP-Info\.plist|(private/var/staged_system_apps|Applications)/Compass\.app/.*|System/Library/PrivateFrameworks/ProgressUI\.framework/apple-logo[^/]*~iphone\.png)$'
 		( cd "$d15/mnt" && find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C grep -E "$pat" ) > "$d15/list.txt" || true
 		(( $(wc -l < "$d15/list.txt") > 20 )) || { user_message "only $(wc -l < "$d15/list.txt") files matched in the iOS 15 root image"; exit 1 }
 		( cd "$d15/mnt" && find . -type f | sed 's|^\./||' | LC_ALL=C grep -E "$cbpat" ) >> "$d15/list.txt" || true
-		tar --no-mac-metadata -cf - -C "$d15/mnt" -T "$d15/list.txt" | tar -xf - -C "$d15/files"
-		hdiutil detach "$d15/mnt" -quiet
+		tar_clean -cf - -C "$d15/mnt" -T "$d15/list.txt" | tar -xf - -C "$d15/files"
+		dmg_umount "$d15/mnt"
 		trap - EXIT
-		rmdir "$d15/mnt"
+		rmdir "$d15/mnt" 2> /dev/null || true
 		rm "$d15/root15.dmg" "$d15/list.txt"
 		touch "$d15/.complete3" "$d15/.cb1"
 	fi
@@ -638,14 +896,23 @@ function get_rd17
 {
 	[[ "$deps_path/rd17.dmg" -nt "$P/tools/rd17/rd17payload" ]] && return   # rebuilt when the payload changes
 	local hfs="$deps_path/bin/hfsplus"
+	if [[ -n "$IS_LINUX" ]] && command -v hfsplus > /dev/null 2>&1; then
+		mkdir -p "${hfs:h}"
+		ln -sf "$(command -v hfsplus)" "$hfs"
+	fi
 	if [[ ! -x "$hfs" ]]
 	then
 		mkdir -p "${hfs:h}"
-		curl -Lfs -o "$hfs.part" 'https://raw.githubusercontent.com/LukeZGD/Legacy-iOS-Kit/145fe0b9be1a3de979d3cc396fca478ea58b8e67/bin/macos/hfsplus' \
-			|| { user_message 'failed to fetch hfsplus (Legacy-iOS-Kit)'; exit 1 }
-		[[ "$(shasum -a 256 "$hfs.part" | cut -d' ' -f1)" == c44bca3a442ed628ac39b416a7a02854b7d3005a68c654cd4844ff8933c13ee7 ]] \
-			|| { rm -f "$hfs.part"; user_message 'hfsplus checksum mismatch'; exit 1 }
-		chmod +x "$hfs.part"; xattr -c "$hfs.part"; mv "$hfs.part" "$hfs"
+		if [[ -n "$IS_DARWIN" ]]; then
+			curl -Lfs -o "$hfs.part" 'https://raw.githubusercontent.com/LukeZGD/Legacy-iOS-Kit/145fe0b9be1a3de979d3cc396fca478ea58b8e67/bin/macos/hfsplus' \
+				|| { user_message 'failed to fetch hfsplus (Legacy-iOS-Kit)'; exit 1 }
+			[[ "$(sha256_file "$hfs.part")" == c44bca3a442ed628ac39b416a7a02854b7d3005a68c654cd4844ff8933c13ee7 ]] \
+				|| { rm -f "$hfs.part"; user_message 'hfsplus checksum mismatch'; exit 1 }
+		else
+			curl -Lfs -o "$hfs.part" 'https://raw.githubusercontent.com/LukeZGD/Legacy-iOS-Kit/145fe0b9be1a3de979d3cc396fca478ea58b8e67/bin/linux/x86_64/hfsplus' \
+				|| { user_message 'failed to fetch Linux hfsplus (Legacy-iOS-Kit)'; exit 1 }
+		fi
+		chmod +x "$hfs.part"; clear_xattr "$hfs.part"; mv "$hfs.part" "$hfs"
 	fi
 	[[ -s "$deps_path/ramdisk17_update.im4p" ]] || zip_get "$ipsw_17" "$(manifest_path RestoreRamDisk Update)" "$deps_path/ramdisk17_update.im4p"
 	user_message 'building the Data split ramdisk (rd17.dmg)'
@@ -669,24 +936,38 @@ function get_se2_18_files
 	[[ -e "$d/.complete" ]] && return
 	free_gb=$(( $(df -k "$deps_path" | awk 'NR == 2 { print $4 }') / 1024 / 1024 ))
 	(( free_gb >= 20 )) || { user_message "the iPhone SE 2 iOS 18 files need about 20 GB free while fetching; only $free_gb GB free"; exit 1 }
-	rm -rf "${d:?}"
-	mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
-
 	if [[ -n "$SE2_OTA" ]]
 	then
 		ota="$SE2_OTA"
+		rm -rf "${d:?}"
+		mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
+	elif [[ -s "$d/ota.zip" && $(file_size "$d/ota.zip") == $ota_se2_18_size ]]
+	then
+		ota="$d/ota.zip"
+		user_message 'reusing existing deps/se2_18/ota.zip (6.6 GB)'
+		rm -rf "$d/root" "$d/apps" "$d/x" "$d/aea_out" "$d/mnt" "$d/root.dmg" "$d/root.dmg.aea"
+		mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
 	else
+		rm -rf "${d:?}"
+		mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
 		ota="$d/ota.zip"
 		user_message 'fetching the iPhone SE 2 18.7.8 OTA, 6.6 GB (deleted once the needed files are copied)'
 		curl -L --fail -o "$ota" "$ota_se2_18" || { user_message 'SE 2 18.7.8 OTA download failed'; exit 1 }
 	fi
-	[[ $(stat -f %z "$ota") == $ota_se2_18_size ]] || { user_message "$ota is not the SE 2 18.7.8 OTA (size)"; exit 1 }
+	get_ipsw_tool
+	[[ $(file_size "$ota") == $ota_se2_18_size ]] || { user_message "$ota is not the SE 2 18.7.8 OTA (size)"; exit 1 }
 	user_message 'extracting the iPhone files from the SE 2 18.7.8 OTA'
-	ipsw ota extract --confirm --pattern "$se2_18_pattern" -o "$d/x" "$ota" > "$d/ota_extract.log" 2>&1 \
-		|| { user_message "SE 2 OTA extract failed (see $d/ota_extract.log)"; exit 1 }
+	if [[ -n "$IS_LINUX" ]]; then
+		mkdir -p "$d/x/se2_18"
+		python3 -I "$P/tools/linux/ota_extract.py" "$ota" "$se2_18_pattern" "$d/x/se2_18" > "$d/ota_extract.log" 2>&1 \
+			|| { user_message "SE 2 OTA extract failed (see $d/ota_extract.log)"; exit 1 }
+	else
+		ipsw ota extract --confirm --pattern "$se2_18_pattern" -o "$d/x" "$ota" > "$d/ota_extract.log" 2>&1 \
+			|| { user_message "SE 2 OTA extract failed (see $d/ota_extract.log)"; exit 1 }
+	fi
 	local x=("$d/x"/*(/N))
 	(( ${#x} == 1 )) || { user_message 'SE 2 OTA extract: unexpected output layout'; exit 1 }
-	tar --no-mac-metadata -cf - -C "$x[1]" -T "$artifacts_path/se2_files_18.txt" | tar -xf - -C "$d/root" \
+	tar_clean -cf - -C "$x[1]" -T "$artifacts_path/se2_files_18.txt" | tar -xf - -C "$d/root" \
 		|| { user_message 'copying the SE 2 18 files failed'; exit 1 }
 	[[ -s "$d/root/System/Library/PrivateFrameworks/TextInputUI.framework/KBLayouts_iPhone.dat" && -d "$d/root/System/Library/Carrier Bundles/iPhone/Default.bundle" ]] \
 		|| { user_message 'SE 2 18 files incomplete'; exit 1 }
@@ -711,8 +992,8 @@ function get_se2_18_files
 	rm "$d/root.dmg.aea"
 	mv "$d/aea_out/"*.dmg "$d/root.dmg" && rm -rf "$d/aea_out"
 	mkdir -p "$d/mnt"
-	hdiutil attach -readonly -nobrowse -noautoopen -noverify -mountpoint "$d/mnt" "$d/root.dmg" > /dev/null || { user_message 'failed to mount the SE 2 18.6.2 root image'; exit 1 }
-	trap "hdiutil detach '$d/mnt' -quiet 2> /dev/null" EXIT
+	dmg_mount "$d/root.dmg" "$d/mnt" || { user_message 'failed to mount the SE 2 18.6.2 root image'; exit 1 }
+	trap "dmg_umount '$d/mnt'" EXIT
 	for app in private/var/staged_system_apps/Passbook.app Applications/Passbook.app
 	do
 		[[ -d "$d/mnt/$app" ]] && break
@@ -720,9 +1001,9 @@ function get_se2_18_files
 	[[ -d "$d/mnt/$app" ]] || { user_message 'no Passbook.app in the SE 2 18.6.2 root'; exit 1 }
 	zsh "$P/tools/e2a/e2a_app.sh" "$d/mnt/$app" "$d/apps/Applications" > /dev/null 2>&1 || { user_message 'e2a of Passbook.app failed'; exit 1 }
 	[[ -n "$WATCH" ]] && watch18_build "$d/mnt" "$d/watch"
-	hdiutil detach "$d/mnt" -quiet
+	dmg_umount "$d/mnt"
 	trap - EXIT
-	rmdir "$d/mnt"
+	rmdir "$d/mnt" 2> /dev/null || true
 	rm "$d/root.dmg"
 	# ipsw writes the OTA files as 750/640; the phone reads them as mobile, so make them 755/644 like the 17.7 copies
 	chmod -R u+rwX,go+rX,go-w "$d/root" "$d/apps"
@@ -741,7 +1022,7 @@ function watch18_build
 	user_message 'building the Watch app files from the SE 2 18.6.2 root (a few minutes)'
 	rm -rf "$w" "$out"
 	mkdir -p "$w/src" "$w/cimg"
-	tar --no-mac-metadata -cf - -C "$mnt" -T "$P/tools/watch/watch_files18.txt" | tar -xf - -C "$w/src" \
+	tar_clean -cf - -C "$mnt" -T "$P/tools/watch/watch_files18.txt" | tar -xf - -C "$w/src" \
 		|| { user_message 'copying the Watch files out of the SE 2 18.6.2 root failed'; exit 1 }
 	tar -xzf "$ct" -C "$w/cimg" || { user_message 'unpacking the Watch cache images failed'; exit 1 }
 	zsh "$P/tools/watch/build_watch18.sh" "$w/src" "$w/cimg" "$out" > "$deps_path/se2_18/watch_build.log" 2>&1 \
@@ -756,6 +1037,7 @@ function get_watch18
 {
 	local d="$deps_path/se2_18"
 	[[ -e "$d/watch/.complete" ]] && return
+	get_ipsw_tool
 	user_message 'fetching the iPhone SE 2 18.6.2 root image for the Watch app (deleted once it is built)'
 	zip_get "$ipsw_se2_18" "$se2_18_root" "$d/root.dmg.aea"
 	mkdir -p "$d/aea_out"
@@ -763,12 +1045,12 @@ function get_watch18
 	rm "$d/root.dmg.aea"
 	mv "$d/aea_out/"*.dmg "$d/root.dmg" && rm -rf "$d/aea_out"
 	mkdir -p "$d/mnt"
-	hdiutil attach -readonly -nobrowse -noautoopen -noverify -mountpoint "$d/mnt" "$d/root.dmg" > /dev/null || { user_message 'failed to mount the SE 2 18.6.2 root image'; exit 1 }
-	trap "hdiutil detach '$d/mnt' -quiet 2> /dev/null" EXIT
+	dmg_mount "$d/root.dmg" "$d/mnt" || { user_message 'failed to mount the SE 2 18.6.2 root image'; exit 1 }
+	trap "dmg_umount '$d/mnt'" EXIT
 	watch18_build "$d/mnt" "$d/watch"
-	hdiutil detach "$d/mnt" -quiet
+	dmg_umount "$d/mnt"
 	trap - EXIT
-	rmdir "$d/mnt"
+	rmdir "$d/mnt" 2> /dev/null || true
 	rm "$d/root.dmg"
 }
 
@@ -801,7 +1083,7 @@ function get_boot_info
 		if ios_ssh_try test -e /mnt1/System/Library/CoreServices/SystemVersion.plist
 		then
 			ios_ssh cat /mnt1/System/Library/CoreServices/SystemVersion.plist > SystemVersion.plist
-			build="$(PlistBuddy -c 'Print :ProductBuildVersion' SystemVersion.plist 2> /dev/null || true)"
+			build="$(pb_print ':ProductBuildVersion' SystemVersion.plist || true)"
 		else
 			sys15_removed=1
 		fi
@@ -900,8 +1182,8 @@ function build_overlay
 	[[ "$(xxd -s 32 -l 4 -p root.dmg)" == '4e585342' ]] || { user_message 'root.dmg does not start with an APFS container'; exit 1 }
 
 	mkdir -p rootmnt
-	hdiutil attach -readonly -nobrowse -noautoopen -mountpoint rootmnt root.dmg > /dev/null
-	trap 'hdiutil detach rootmnt -quiet 2> /dev/null' EXIT
+	dmg_mount root.dmg rootmnt
+	trap 'dmg_umount rootmnt' EXIT
 
 	# multitouch firmware (17's root has no usr/share/firmware/multitouch at all)
 	mkdir -p "$stage/usr/share/firmware"
@@ -921,13 +1203,13 @@ function build_overlay
 	cp "$src/$cm/$model_dir/AVCaptureSession.plist" AVCaptureSession.plist
 	if [[ $size == 7 ]]
 	then
-		PlistBuddy AVCaptureSession.plist -c 'add AVCaptureDevices:0:stillImageNoiseReductionAndFusionScheme integer 2' 2> /dev/null || true
-		PlistBuddy AVCaptureSession.plist -c 'add AVCaptureDevices:1:stillImageNoiseReductionAndFusionScheme integer 2' 2> /dev/null || true
+		PlistBuddy -c 'Add AVCaptureDevices:0:stillImageNoiseReductionAndFusionScheme integer 2' AVCaptureSession.plist 2> /dev/null || true
+		PlistBuddy -c 'Add AVCaptureDevices:1:stillImageNoiseReductionAndFusionScheme integer 2' AVCaptureSession.plist 2> /dev/null || true
 	else
-		PlistBuddy AVCaptureSession.plist -c 'add AVCaptureDevices:0:stillImageNoiseReductionAndFusionScheme integer 2' 2> /dev/null || true
-		PlistBuddy AVCaptureSession.plist -c 'add AVCaptureDevices:2:PortraitEffectsMatteMainImageDownscalingFactor integer 2' 2> /dev/null || true
-		PlistBuddy AVCaptureSession.plist -c 'delete AVCaptureDevices:2:MultiStream:AVCaptureDeviceFormats:12MP:StereoFusionSupported' 2> /dev/null || true
-		PlistBuddy AVCaptureSession.plist -c 'add AVCaptureDevices:3:stillImageNoiseReductionAndFusionScheme integer 2' 2> /dev/null || true
+		PlistBuddy -c 'Add AVCaptureDevices:0:stillImageNoiseReductionAndFusionScheme integer 2' AVCaptureSession.plist 2> /dev/null || true
+		PlistBuddy -c 'Add AVCaptureDevices:2:PortraitEffectsMatteMainImageDownscalingFactor integer 2' AVCaptureSession.plist 2> /dev/null || true
+		PlistBuddy -c 'Delete AVCaptureDevices:2:MultiStream:AVCaptureDeviceFormats:12MP:StereoFusionSupported' AVCaptureSession.plist 2> /dev/null || true
+		PlistBuddy -c 'Add AVCaptureDevices:3:stillImageNoiseReductionAndFusionScheme integer 2' AVCaptureSession.plist 2> /dev/null || true
 	fi
 	# 17 names each device by uniqueName instead of 15's uniqueID/modelID/position/localizedName (tools/camfix/plist17.py)
 	python3 -I "$P/tools/camfix/plist17.py" AVCaptureSession.plist AVCaptureSession.plist > /dev/null || { user_message 'camera plist conversion failed'; exit 1 }
@@ -953,7 +1235,7 @@ function build_overlay
 	mkdir -p "$stage/$act/$model_dir"
 	cp "rootmnt/$act/J171/firebreak-Configuration.plist" "$stage/$act/$model_dir/"
 	for kv in ACTFrameWidth:4032 ACTFrameHeight:3024 ACTPanoramaMaxWidth:16382; do
-		PlistBuddy "$stage/$act/$model_dir/firebreak-Configuration.plist" -c "set ${kv%%:*} ${kv#*:}" || { user_message 'panorama plist failed'; exit 1 }
+		PlistBuddy -c "Set ${kv%%:*} ${kv#*:}" "$stage/$act/$model_dir/firebreak-Configuration.plist" || { user_message 'panorama plist failed'; exit 1 }
 	done
 
 	# audio: 15's VirtualAudio.plugin (routing info for the iPhone 7 / 7 Plus) and Nicole's feature flags to load
@@ -961,8 +1243,8 @@ function build_overlay
 	mkdir -p "$stage/Library/Audio/Plug-Ins/HAL" "$stage/System/Library/FeatureFlags/Domain"
 	cp -a "$src/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin" "$stage/Library/Audio/Plug-Ins/HAL/"
 	cp rootmnt/System/Library/FeatureFlags/Domain/VirtualAudio.plist VirtualAudio.plist
-	PlistBuddy VirtualAudio.plist -c 'delete siri_ducking_for_speaker' 2> /dev/null || true
-	PlistBuddy VirtualAudio.plist -c 'delete siri_recording_flexibility' 2> /dev/null || true
+	PlistBuddy -c 'Delete siri_ducking_for_speaker' VirtualAudio.plist 2> /dev/null || true
+	PlistBuddy -c 'Delete siri_recording_flexibility' VirtualAudio.plist 2> /dev/null || true
 	cp VirtualAudio.plist "$stage/System/Library/FeatureFlags/Domain/"
 	# iMessage keys: with KyberInTheSEPRegisteredKeys / KyberInTheSEPRatchetingKeys on, MessageProtection's
 	# TetraKEM1024Key.init() makes a SecureEnclave.Kyber1024 key, which the 17 sepOS can't, so identityservicesd traps
@@ -1014,7 +1296,7 @@ function build_overlay
 	# string per module ("small", "medium", ...); the 17 file has "size" width/height dicts, so the grid size class came
 	# out nil and SpringBoard aborted in -[SBHIconGridSizeClassSet initWithGridSizeClass:] (+[NSSet setWithObject:nil])
 	# from -[CCUIMainViewController viewDidLoad] at startup. Without it 18's own DefaultModuleSettings.plist is used.
-	tar --no-mac-metadata -cf - -C "$se2/root" --exclude './System/Library/Carrier Bundles' \
+	tar_clean -cf - -C "$se2/root" --exclude './System/Library/Carrier Bundles' \
 		--exclude './System/Library/PrivateFrameworks/ControlCenterUI.framework/DefaultModuleSettings~iphone.plist' . | tar -xf - -C "$stage" \
 		|| { user_message 'copying the SE 2 files failed'; exit 1 }
 
@@ -1023,7 +1305,7 @@ function build_overlay
 	# fixups converted, cpusubtype ALL, re-signed ad hoc with Apple's entitlements).
 	# lsd registers /Applications after the update; if an app is missing, register it on the live phone with
 	# uicache -p /Applications/<app> run through launchd (uicache over plain SSH can't reach lsd). PORT_LOG 2026-12-08 "iPhone apps".
-	tar --no-mac-metadata -cf - -C "$se2/apps" . | tar -xf - -C "$stage" || { user_message 'copying the iPhone apps failed'; exit 1 }
+	tar_clean -cf - -C "$se2/apps" . | tar -xf - -C "$stage" || { user_message 'copying the iPhone apps failed'; exit 1 }
 
 	# Journal on 18 (PORT_LOG 2026-12-10 "Journal from the SE 2's 18"): the iPad 18.7.12 userland already has Moments,
 	# MomentsData, MomentsOnboardingAndSettings, MomentsIntelligence, JournalingSuggestions, momentsd, MomentsUIService and
@@ -1047,11 +1329,28 @@ function build_overlay
 		[[ -s "$artifacts_path/launchreg" && -s "$lr/launchreg.sh" && -s "$lr/launchreg.cmd" && -s "$lr/launchctl_ent18.plist" && -s "$deps_path/binpack.dmg" ]] \
 			|| { user_message 'missing launchreg (artifacts/launchreg, tools/launchreg, deps/binpack.dmg)'; exit 1 }
 		mkdir -p "$stage/usr/share/launchreg" "$stage/private/etc/rc.d" bpmnt
-		hdiutil attach -readonly -nobrowse -noautoopen -noverify -mountpoint bpmnt "$deps_path/binpack.dmg" > /dev/null \
-			|| { user_message 'failed to mount binpack.dmg'; exit 1 }
-		cp bpmnt/bin/launchctl "$stage/usr/share/launchreg/launchctl"
-		hdiutil detach bpmnt -quiet
-		rmdir bpmnt
+		if [[ -n "$IS_DARWIN" ]]; then
+			hdiutil attach -readonly -nobrowse -noautoopen -noverify -mountpoint bpmnt "$deps_path/binpack.dmg" > /dev/null \
+				|| { user_message 'failed to mount binpack.dmg'; exit 1 }
+			cp bpmnt/bin/launchctl "$stage/usr/share/launchreg/launchctl"
+			hdiutil detach bpmnt -quiet
+		else
+			# On Linux, extract bin/launchctl from binpack.dmg directly using hfsplus (no root/mount needed)
+			local bp_raw="$PWD/binpack.raw.img"
+			if file -b "$deps_path/binpack.dmg" 2> /dev/null | grep -qiE 'zlib|bzip2|UDIF|DMG'; then
+				dmg2img -s "$deps_path/binpack.dmg" "$bp_raw" > /dev/null 2>&1 || { user_message 'dmg2img of binpack.dmg failed'; exit 1 }
+			else
+				bp_raw="$deps_path/binpack.dmg"
+			fi
+			hfsplus "$bp_raw" extract bin/launchctl "$stage/usr/share/launchreg/launchctl" > /dev/null 2>&1 \
+				|| {
+					dmg_mount "$deps_path/binpack.dmg" bpmnt || { user_message 'failed to extract launchctl from binpack.dmg'; exit 1 }
+					cp bpmnt/bin/launchctl "$stage/usr/share/launchreg/launchctl"
+					dmg_umount bpmnt
+				}
+			rm -f "$PWD/binpack.raw.img"
+		fi
+		rmdir bpmnt 2> /dev/null || true
 		codesign -f -s - --entitlements "$lr/launchctl_ent18.plist" "$stage/usr/share/launchreg/launchctl" 2> /dev/null \
 			|| { user_message 'signing the launchreg launchctl failed'; exit 1 }
 		cp "$artifacts_path/launchreg" "$stage/usr/share/launchreg/launchreg"
@@ -1074,7 +1373,7 @@ function build_overlay
 		[[ -e "$wt/.complete" && -s "$artifacts_path/xpcmach.dylib" && -s "$artifacts_path/a10dispatch.dylib" && -s "$wd/launchreg_watch18.cmd" ]] \
 			|| { user_message 'missing the Watch files (deps/se2_18/watch, artifacts/xpcmach.dylib, artifacts/a10dispatch.dylib)'; exit 1 }
 		user_message 'WATCH=1: adding the Watch app (SE 2 18.6.2)'
-		tar --no-mac-metadata -cf - -C "$wt" --exclude ./.complete . | tar -xf - -C "$stage" || { user_message 'copying the Watch files failed'; exit 1 }
+		tar_clean -cf - -C "$wt" --exclude ./.complete . | tar -xf - -C "$stage" || { user_message 'copying the Watch files failed'; exit 1 }
 		mkdir -p "$stage/usr/lib"
 		cp "$artifacts_path/xpcmach.dylib" "$artifacts_path/a10dispatch.dylib" "$stage/usr/lib/"
 		chmod 755 "$stage/usr/lib/xpcmach.dylib" "$stage/usr/lib/a10dispatch.dylib"
@@ -1105,7 +1404,7 @@ function build_overlay
 			[[ -e "$d" ]] && continue
 			cp -R "$w" "$d"
 			for f in "$d"/*-375w-667h@2x~iphone.*(N); do mv "$f" "${f//-375w-667h@2x~iphone/-414w-736h@3x~iphone}"; done
-			plutil -convert xml1 "$d/Wallpaper.plist" && sed -i '' 's/375w-667h@2x~iphone/414w-736h@3x~iphone/g' "$d/Wallpaper.plist" \
+			plutil -convert xml1 "$d/Wallpaper.plist" && sed_inplace 's/375w-667h@2x~iphone/414w-736h@3x~iphone/g' "$d/Wallpaper.plist" \
 				&& plutil -convert binary1 "$d/Wallpaper.plist" || { user_message '5.5" wallpaper copy failed'; exit 1 }
 		done
 	fi
@@ -1123,7 +1422,7 @@ function build_overlay
 	mkdir -p "$tdir"
 	cp "$artifacts_path/thermal monitor/$thermal" "$tdir/${(U)model}-Info.plist"
 	local t15="$src/System/Library/ThermalMonitor/${model_dir}AP-Info.plist" upo=
-	[[ -s "$t15" ]] && upo="$(PlistBuddy -c 'Print :contextualClampParams:UPOMitigationsThresholdWRa' "$t15" 2> /dev/null || true)"
+	[[ -s "$t15" ]] && upo="$(pb_print ':contextualClampParams:UPOMitigationsThresholdWRa' "$t15" || true)"
 	if [[ "$upo" == <-> ]]
 	then
 		PlistBuddy -c "Set :contextualClampParams:batteryParams:UPOMitigationsThresholdWRa:-1 $upo" "$tdir/${(U)model}-Info.plist" || { user_message 'thermal plist battery edit failed'; exit 1 }
@@ -1404,11 +1703,11 @@ EOF
 	chmod 755 "$stage/$ld" "$stage/$ld.orig"
 	rm ld_ents.plist
 
-	hdiutil detach rootmnt -quiet
+	dmg_umount rootmnt
 	trap - EXIT
-	rmdir rootmnt
+	rmdir rootmnt 2> /dev/null || true
 
-	tar --no-mac-metadata --uid 0 --gid 0 --uname root --gname wheel -cf overlay.tar -C "$stage" .
+	tar_root -cf overlay.tar -C "$stage" .
 	rm -rf "$stage"
 }
 
@@ -1591,6 +1890,12 @@ function build_boot_files
 	iBoot64Patcher llb.bin llb2.bin
 	# iBootpatch2 (the 16 script's modded build): local boot, kernelcachd/devicetred/EVA names, and -RF also turns off the
 	# system-volume-auth-blob (SSV) check, so the LLB still boots after "remove iOS 15 completely" wipes disk0s1s1
+	if [[ -n "$IS_LINUX" ]] && is_macho_file "$artifacts_path/tools/linux/iBootpatch2"; then
+		if [[ "$(command -v iBootpatch2 2>/dev/null)" == "$artifacts_path/tools/linux/iBootpatch2" ]] || ! command -v iBootpatch2 > /dev/null 2>&1; then
+			user_message 'Linux: artifacts/tools/linux/iBootpatch2 is a macOS binary. Build the SSV fork of iBootpatch2 for Linux and place it in artifacts/tools/linux/iBootpatch2 (or on PATH).'
+			exit 1
+		fi
+	fi
 	iBootpatch2 -RF -i llb2.bin -o llb3.bin
 
 	build_dt
@@ -1603,7 +1908,7 @@ function build_boot_files
 	img4 -i dt2.bin -A -T dtre -M im4m -o preboot/usr/standalone/firmware/devicetred.img4
 	img4 -i "$deps_path/AVE18.im4p" -M im4m -o preboot/usr/standalone/firmware/FUD/EVA.img4
 	img4 -i "$deps_path/AOP.im4p" -M im4m -o preboot/usr/standalone/firmware/FUD/AOP.img4
-	tar --no-mac-metadata --uid 0 --gid 0 -cf preboot.tar -C preboot .
+	tar_root_uid -cf preboot.tar -C preboot .
 
 	# cryptex files for preboot/cryptex1/current (ticket named for the spoofed board)
 	mkdir -p cryptex
@@ -1615,7 +1920,7 @@ function build_boot_files
 	do
 		cp im4m "cryptex/apticket.$b.$ecid.im4m"
 	done
-	tar --no-mac-metadata --uid 0 --gid 0 -cf cryptex.tar -C cryptex .
+	tar_root_uid -cf cryptex.tar -C cryptex .
 
 	# staged here; moved to $persistent_path only once the install is confirmed
 	mkdir -p boot_new
@@ -1770,10 +2075,15 @@ function boot_device
 	do
 		user_dfu_helper
 
-		openra1n "$PWD/Pongo.bin" || true
+		if [[ -n "$IS_LINUX" ]] && is_macho_file "$artifacts_path/tools/linux/openra1n"; then
+			gaster pwn > /dev/null || true
+			gaster reset > /dev/null 2>&1 || true
+		else
+			openra1n "$PWD/Pongo.bin" || true
+		fi
 		sleep 5
 
-		local st="$(irecovery -q 2> /dev/null | tr '\n' ' ')"
+		local st="$(irecovery -q 2> /dev/null | tr '\n' ' ' || true)"
 		if [[ "$st" != *'MODE: DFU'* ]]
 		then
 			user_message "something went wrong with pwndfu, please retry (irecovery -q: $st)"
@@ -1785,7 +2095,7 @@ function boot_device
 		yolo_err="$(irecovery -f "$persistent_path/llb.img4" 2>&1 1>/dev/null)" || true
 		sleep 5
 
-		st="$(irecovery -q 2> /dev/null | tr '\n' ' ')"
+		st="$(irecovery -q 2> /dev/null | tr '\n' ' ' || true)"
 		if [[ "$st" != *'MODE: DFU'* ]]
 		then
 			user_message "something went wrong with yolodfu, please retry"
@@ -1800,7 +2110,8 @@ function boot_device
 		break
 	done
 
-	palera1n-macos-universal -f -p -k Pongo.bin
+	local pongo_img="${PONGO_FILE:-Pongo.bin}"
+	"$palera1n_bin" -f -p -k "$pongo_img"
 
 	local sep_stage="/send sep_racer
 modload
@@ -1814,6 +2125,13 @@ sep pwn
 overlay
 "
 	[[ -n "$rd_file" ]] && overlay_stage=   # Apple's ramdisk as root (RD17): no palera1n binpack
+
+	if [[ -n "$IS_LINUX" ]] && is_macho_file "$artifacts_path/tools/linux/pongoterm"; then
+		if [[ "$(command -v pongoterm 2>/dev/null)" == "$artifacts_path/tools/linux/pongoterm" ]] || ! command -v pongoterm > /dev/null 2>&1; then
+			user_message 'Linux: artifacts/tools/linux/pongoterm is a macOS binary. Build pongoterm from palera1n/PongoOS for Linux and place it in artifacts/tools/linux/pongoterm (or on PATH).'
+			exit 1
+		fi
+	fi
 
 	pongoterm <<< "$sep_stage
 /send checkra1n-kpf-pongo
@@ -1891,7 +2209,7 @@ then
 
 	rm -rf cell_stage
 	build_cell_overlay "$PWD/cc_stock" "$PWD/loc_stock" "$PWD/cell_stage"
-	tar --no-mac-metadata --uid 0 --gid 0 --uname root --gname wheel -cf cell.tar -C cell_stage .
+	tar_root -cf cell.tar -C cell_stage .
 	ios_ssh rm -rf "'/mnt8/System/Library/Carrier Bundles/iPhone'"   # quoted for the remote shell (before 2026-12-11 the space split it and nothing was removed)
 	ios_ssh rm -f /mnt8/System/Library/CountryBundles/iPhone
 	ios_scp_to cell.tar /mnt8/cell.tar

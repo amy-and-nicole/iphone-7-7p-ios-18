@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Minimal pure-Python replacement for macOS `lsbom -p fM <file.bom>`.
+
+Parses Apple BOMStore v1 files and prints `<path>\t<mode>` lines (mode starts
+with 'd' for directories, '-' for regular files, 'l' for symlinks), which is
+all tools/se2_18/ota_dirs.py needs.
+"""
+import stat
+import struct
+import sys
+
+BOM_MAGIC = b'BOMStore'
+
+
+class BomReader:
+    def __init__(self, data: bytes):
+        if data[:8] != BOM_MAGIC:
+            raise ValueError('not a BOMStore file')
+        version, num_blocks, index_off, index_len, vars_off, trailer_len = struct.unpack_from('>6I', data, 8)
+        if version != 1:
+            raise ValueError(f'unsupported BOM version {version}')
+        self.data = data
+
+        # Block index table: u32 count, then count * (u32 addr, u32 len)
+        (idx_count,) = struct.unpack_from('>I', data, index_off)
+        self.blocks = {}
+        pos = index_off + 4
+        for i in range(idx_count):
+            addr, length = struct.unpack_from('>2I', data, pos)
+            pos += 8
+            if addr != 0 and length != 0:
+                self.blocks[i] = data[addr:addr + length]
+
+        # Variables table
+        (var_count,) = struct.unpack_from('>I', data, vars_off)
+        self.vars = {}
+        pos = vars_off + 4
+        for _ in range(var_count):
+            idx, name_len = struct.unpack_from('>IB', data, pos)
+            pos += 5
+            name = data[pos:pos + name_len].decode('utf-8', errors='replace')
+            pos += name_len
+            self.vars[name] = idx
+
+    def block(self, idx: int) -> bytes:
+        return self.blocks.get(idx, b'')
+
+    def iter_paths(self):
+        paths_idx = self.vars.get('Paths')
+        if paths_idx is None:
+            return
+        tree = self.block(paths_idx)
+        if len(tree) < 20 or tree[:4] != b'tree':
+            return
+        _ver, child_idx, _block_sz, _path_cnt, _unk = struct.unpack_from('>5I', tree, 4)
+
+        # Follow internal nodes down to the leftmost leaf
+        cur = child_idx
+        while cur:
+            blk = self.block(cur)
+            if len(blk) < 12:
+                break
+            is_leaf, count, fwd, _bwd = struct.unpack_from('>HHII', blk, 0)
+            if is_leaf:
+                break
+            # First entry's value is the leftmost child pointer
+            val_idx, _key_idx = struct.unpack_from('>II', blk, 12)
+            cur = val_idx
+
+        # Walk leaf chain using forward pointers
+        nodes = {}
+        entries = []
+        seen = set()
+        while cur and cur not in seen:
+            seen.add(cur)
+            blk = self.block(cur)
+            if len(blk) < 12:
+                break
+            is_leaf, count, fwd, _bwd = struct.unpack_from('>HHII', blk, 0)
+            if not is_leaf:
+                break
+            pos = 12
+            for _ in range(count):
+                if pos + 8 > len(blk):
+                    break
+                val_idx, key_idx = struct.unpack_from('>II', blk, pos)
+                pos += 8
+                key_blk = self.block(key_idx)
+                if len(key_blk) < 4:
+                    continue
+                (parent_id,) = struct.unpack_from('>I', key_blk, 0)
+                name = key_blk[4:].split(b'\x00', 1)[0].decode('utf-8', errors='surrogateescape')
+
+                val_blk = self.block(val_idx)
+                if len(val_blk) < 8:
+                    continue
+                node_id, info_idx = struct.unpack_from('>II', val_blk, 0)
+                info_blk = self.block(info_idx)
+                mode = 0
+                if len(info_blk) >= 4:
+                    node_type, _arch, mode = struct.unpack_from('>BBH', info_blk, 0)
+                else:
+                    node_type = 0
+
+                nodes[node_id] = (parent_id, name)
+                entries.append((node_id, node_type, mode))
+            cur = fwd
+
+        def full_path(nid):
+            parts = []
+            visited = set()
+            while nid in nodes and nid not in visited:
+                visited.add(nid)
+                parent_id, name = nodes[nid]
+                if name:
+                    parts.append(name)
+                if parent_id == 0:
+                    break
+                nid = parent_id
+            parts.reverse()
+            return '/'.join(parts)
+
+        for nid, node_type, mode in entries:
+            p = full_path(nid)
+            if not p:
+                continue
+            # Use standard mode bits if present, else fall back to BOM node type
+            if mode == 0:
+                if node_type == 2:
+                    mode_char = 'd'
+                elif node_type == 3:
+                    mode_char = 'l'
+                else:
+                    mode_char = '-'
+            else:
+                mode_char = stat.filemode(mode)[0]
+            yield p, stat.filemode(mode) if mode else mode_char + '---------'
+
+
+def main(argv):
+    # Accept `-p <flags> <bom>` or just `<bom>`
+    args = list(argv)
+    while args and args[0].startswith('-'):
+        flag = args.pop(0)
+        if flag == '-p' and args:
+            args.pop(0)
+    if not args:
+        sys.exit('usage: lsbom [-p fM] <file.bom>')
+    with open(args[0], 'rb') as f:
+        data = f.read()
+    reader = BomReader(data)
+    out = sys.stdout
+    for path, mode in reader.iter_paths():
+        if not path.startswith('./') and path != '.':
+            path = './' + path
+        out.write(f'{path}\t{mode}\n')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
