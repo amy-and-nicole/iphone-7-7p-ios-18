@@ -1479,7 +1479,8 @@ EOF
 		python3 -I "$P/tools/watch/lc_room.py" "$stage/$sb" "$stage/$sb" 80 > /dev/null \
 			&& python3 -I "$P/tools/locspoof/add_weak_dylib.py" "$stage/$sb" "$stage/$sb" /usr/lib/ccfix.dylib > /dev/null \
 			&& codesign -f -s - -i com.apple.springboard --entitlements sb_ents.plist --generate-entitlement-der "$stage/$sb" 2> /dev/null \
-			&& codesign -v "$stage/$sb" 2> /dev/null && otool -L "$stage/$sb" | grep -q /usr/lib/ccfix.dylib \
+			&& codesign -v "$stage/$sb" 2> /dev/null \
+			&& { if [[ -n "$IS_DARWIN" ]]; then otool -L "$stage/$sb" | grep -q /usr/lib/ccfix.dylib; else grep -qa /usr/lib/ccfix.dylib "$stage/$sb"; fi } \
 			|| { user_message 'patching SpringBoard for ccfix failed'; exit 1 }
 		rm -f sb_ents.plist
 	fi
