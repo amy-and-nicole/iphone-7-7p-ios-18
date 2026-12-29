@@ -1,6 +1,6 @@
-# iOS 18.7.12 on iPhone 7 / 7 Plus
+# iOS 18.7.13 on iPhone 7 / 7 Plus
 
-A port of iOS 18 to the iPhone 7 and iPhone 7 Plus (A10, T8010). Apple stopped updating these phones at iOS 15. This repo runs the iPad 7's iPadOS 18.7.12 userland and kernel on them. It adds the iPhone 7's own kernel drivers and device tree, iPhone apps and files from the iPhone SE 2, and a set of small patches so the iPhone hardware works.
+A port of iOS 18 to the iPhone 7 and iPhone 7 Plus (A10, T8010). Apple stopped updating these phones at iOS 15. This repo runs the iPad 7's iPadOS 18.7.13 userland and kernel on them. It adds the iPhone 7's own kernel drivers and device tree, iPhone apps and files from the iPhone SE 2, and a set of small patches so the iPhone hardware works.
 
 Tethered, needs the Mac and saved copy of this repo to boot every time.
 
@@ -25,7 +25,7 @@ The script picks the right kernel, device tree and modem setup for each board.
 - About 20 GB of free disk space for the first run's downloads.
 
 On the first run the script downloads what it needs into `deps/`, where it stays cached between runs:
-- iOS 15.8.8, iPadOS 17.7 and 18.7.12 firmware;
+- iOS 15.8.8, iPadOS 17.7 and 18.7.13 firmware;
 - iPhone SE 2 18.7.8 / 18.6.2 files;
 - the SSH ramdisk tools and palera1n.
 
@@ -76,6 +76,14 @@ Doesn't work / not tested:
 - Pairing an Apple Watch has not been tried.
 - GPS has not been tested.
 - Activation has to be done on iOS 15 before the install.
+
+## Changelog
+
+### Dec 29, 2026
+
+- The script now installs iOS 18.7.13, updated from 18.7.12;
+- Restores missing localized strings (e.g. in Keyboard settings);
+- Tethered-boot reliability is improved.
 
 ## How it works
 

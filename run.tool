@@ -1,5 +1,5 @@
 #!/bin/zsh
-# iOS 18 (iPadOS 18.7.12 22H390 userland) on iPhone 7 / 7 Plus (A10, T8010): d10ap, d101ap, d11ap, d111ap.
+# iOS 18 (iPadOS 18.7.13 22H401 userland; its kernelcache is byte-identical to 18.7.12's) on iPhone 7 / 7 Plus (A10, T8010): d10ap, d101ap, d11ap, d111ap.
 #
 # Built from the iPhone 7 iOS 17.7 script (~/Documents/iPhone 7 iOS 17/run/run.tool, same install flow: update install
 # over an activated iOS 15.8.8, per-ECID boot files, RD17 Data split, custom sepOS, cellular, SSH) with the 18 parts from
@@ -13,7 +13,7 @@
 #             Two builds, picked by modem (default_kc): artifacts/kernelcache.im4p for Intel d101/d111 (18's own ICE
 #             baseband), artifacts/kernelcache_qc.im4p for Qualcomm d10/d11 (the iPad Pro 2 17.7.11 MAV baseband stack).
 #             Older kernels: kc18/build/kernelcache_run*.im4p (KC_FILE=...).
-#   userland  iPad 7 (J171, Wi-Fi) 18.7.12 root + SystemOS/AppOS cryptexes (AEA-decrypted with ipsw's key fetch from
+#   userland  iPad 7 (J171, Wi-Fi) 18.7.13 root + SystemOS/AppOS cryptexes (AEA-decrypted with ipsw's key fetch from
 #             Apple's key service), placed in preboot cryptex1/current (no 16+ cryptex of the iPhone's own to keep)
 #   identity  the iPhone 7's own 15.8.8 device tree (model kept), plus the 17-new properties from the iPad 7 17.7 tree
 #             (tools/dt_add17.py) and the 18-new ones from the iPad 7 18.7.12 tree (tools/dt_add18.py).
@@ -42,6 +42,7 @@
 #
 # The iPhone must be on iOS 15.8.8 (19H422), set up and activated, with no passcode and no Touch ID. A phone already
 # split by the 17 port (Data + User) can take this install directly (the split check finds the User volume).
+# Updating a phone that already runs 18 keeps data, passcode and Touch ID (D101, 18.7.12 -> 18.7.13, 2026-12-22).
 # Intel (d101/d111): the ICE16 modem does LTE only with the iPhone 7 carrier PRI and the global GRI
 # (global_setting_B.gri 8.2.1) that 15.8.8 pushes. 18 has only the SE 2's carrier bundles (no D101 section), so on its
 # own it pushes neither and stays on 3G. This install stages both from the 15.8.8 root image (every carrier with an
@@ -70,8 +71,8 @@
 #                                  from the iPad 7 17.7 DT: e-apfs, app-macho-architecture, partition-style, ...).
 #                                  Without e-apfs a split Data volume can't be unlocked (keybagd reboots), so only for tests.
 #      NO_DT18=1                   skip the 18-new DT properties (tools/dt_add18.py; device-tree-tag, osenvironments...)
-#      IMAGES18=<dir>              take the AEA-decrypted 18.7.12 images from <dir> (file names as in the IPSW minus .aea,
-#                                  e.g. the iPad port's firmware/ipad7_18.7.12_22H390/dmg/22H390__iPad7,11_12) instead
+#      IMAGES18=<dir>              take the AEA-decrypted 18.7.13 images from <dir> (file names as in the IPSW minus .aea,
+#                                  e.g. 094-....dmg; a folder of another build's images is refused) instead
 #                                  of downloading 7.5 GB; hard-linked when on the same volume, else copied
 #      NO_JOURNAL=1                leave out Journal (SE 2 18.6.2, installed by default)
 #      NO_WATCH=1                  leave out the Watch app (SE 2's 18.6.2; installed by default: app, services, Face Gallery work;
@@ -82,6 +83,8 @@
 #  Quick updates of an installed system (SSH ramdisk, change one thing, reboot; Data untouched):
 #      CELL_ONLY=1                 (re)install the cellular setup (bbspoof, CommCenter swap, carrier bundles, loctable,
 #                                  baseband/FDR links). Safe to repeat.
+#      TEXTS_ONLY=1                put just the iPhone texts on an installed 18.7.13 (settings that showed names like
+#                                  REACHABLE_KEYBOARD). Needs no iOS images. Safe to repeat.
 #      DT_ONLY=1                   rebuild and overwrite just the device tree (devicetred.img4) in preboot
 #      FW_ONLY=1                   re-wrap and overwrite just the FUD coprocessor firmwares (AOP, EVA) in preboot
 #      KC_ONLY=1                   overwrite just the kernelcache (kernelcachd) in preboot
@@ -116,7 +119,11 @@ boot_base="$P/boot"                    # persistent per-ECID boot files
 # installed, and the 18 Watch tests (app, Face Gallery) all ran with it off.
 if [[ -n "$NO_WATCH" ]]; then WATCH=; else WATCH=1; fi
 
-ipsw_18='https://updates.cdn-apple.com/2026WinterFCS/97c69315-c496-45a3-9112-dca545d5188f/iPad_10.2_18.7.12_22H390_Restore.ipsw'
+# the iOS 18 release that gets installed. To change it: these three lines (the images are cached per build in
+# deps/18images_<build>), then check that the kernelcache and the patched binaries still match (PORT_LOG 2026-12-22).
+ver_18=18.7.13
+build_18=22H401
+ipsw_18='https://updates.cdn-apple.com/2026WinterFCS/34ac9be4-8e8a-450f-800f-2a4d51a2deb4/iPad_10.2_18.7.13_22H401_Restore.ipsw'
 # ipsw (blacktop) for the AEA key fetch + decrypt, pinned to the version the iPad port used (sha256 from GitHub's release API)
 ipsw_tool_url='https://github.com/blacktop/ipsw/releases/download/v3.1.754/ipsw_3.1.754_macOS_universal.tar.gz'
 ipsw_tool_sha=5831eb7b7d0cd87770b7d8a87674b2af39d4cc3cabe2c01690ce5a7009ae7c16
@@ -132,8 +139,10 @@ ipsw_se2_18='https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-20963/
 se2_18_root=043-19324-102.dmg.aea
 ipsw_ipp2='https://updates.cdn-apple.com/2024FallFCS/fullrestores/062-79162/2BF98484-9B71-4DCA-9957-68C168DBF85D/iPad_Pro_HFR_17.7_21H16_Restore.ipsw'
 required_build=19H422
-spoof=j171ap                           # 17.7 / 18.7.12 BuildManifest identity
+spoof=j171ap                           # 17.7 / 18 BuildManifest identity
 spoof_up=J171
+
+images18_path="$deps_path/18images_$build_18"   # decrypted iOS 18 images, one folder per build
 
 boot_args='-v wdt=-1 wlan.factory=1'
 p1_flags=0x4000001
@@ -221,6 +230,7 @@ function check_model
 		d111ap) size=7p; model_dir=D111; modem=ice; model_string='iPhone 7 Plus (Intel modem)' ;;
 		*) user_message "this script supports the iPhone 7 / 7 Plus (d10/d101/d11/d111) only; found '$model'"; exit 1 ;;
 	esac
+	[[ $modem == ice ]] && user_message 'Intel modem: the iPhone 7 carrier PRI/GRI files from 15.8.8 are staged so 18 gets LTE (no SIM needed on 15). If 18 still shows 3G with your carrier, restore 15.8.8, put the SIM in until 4G shows, then run this again'
 	llb_family="${model:0:3}"            # d10 / d11 (one LLB per size)
 }
 
@@ -351,7 +361,7 @@ function zip_get
 }
 
 # path of a component in an IPSW for a $spoof identity: manifest_path <key> [Erase|Update] [17|18] (e.g. Cryptex1,SystemOS)
-# 17 (default): the iPad 7 17.7 manifest (sepOS, RD17 ramdisk, 17 DT donor); 18: the iPad 7 18.7.12 one (images, DT, AVE)
+# 17 (default): the iPad 7 17.7 manifest (sepOS, RD17 ramdisk, 17 DT donor); 18: the iPad 7 $ver_18 one (images, DT, AVE)
 function manifest_path
 {
 	local bm="$deps_path/BuildManifest${3:-17}.plist" i=0 dc rb behavior="${2:-Erase}"
@@ -387,6 +397,7 @@ function check_and_get_deps
 
 	for f in "$artifacts_path/kernelcache.im4p" \
 	         "$artifacts_path/kernelcache_qc.im4p" \
+	         "$artifacts_path/texts18/files.tsv" \
 	         "$artifacts_path/thermal monitor/D20AP-Info.plist" \
 	         "$artifacts_path/thermal monitor/D21AP-Info.plist" \
 	         "$artifacts_path/tools/openra1n" \
@@ -414,7 +425,7 @@ function check_and_get_deps
 		user_prompt_enter 'missing shared dependencies, enter to fetch them'
 
 		# keep what has its own completion check
-		find "$deps_path" -mindepth 1 -maxdepth 1 ! -name 15files ! -name 18images ! -name se2 ! -name se2_18 ! -name bin -exec rm -rf {} + 2> /dev/null || true
+		find "$deps_path" -mindepth 1 -maxdepth 1 ! -name 15files ! -name '18images*' ! -name se2 ! -name se2_18 ! -name bin -exec rm -rf {} + 2> /dev/null || true
 		mkdir -p "$deps_path"
 		pushd "$deps_path" > /dev/null
 
@@ -463,7 +474,7 @@ function check_and_get_deps
 	[[ -s "$deps_path/DeviceTree.$spoof.im4p" ]] || zip_get "$ipsw_17" "$(manifest_path DeviceTree)" "$deps_path/DeviceTree.$spoof.im4p"   # 17 DT property donor
 	[[ -s "$deps_path/BuildManifest18.plist" ]] || zip_get "$ipsw_18" BuildManifest.plist "$deps_path/BuildManifest18.plist"
 	[[ -s "$deps_path/DeviceTree18.$spoof.im4p" ]] || zip_get "$ipsw_18" "$(manifest_path DeviceTree Erase 18)" "$deps_path/DeviceTree18.$spoof.im4p"   # 18 DT property donor
-	# video encoder firmware from 18.7.12: the 18 kernel's AppleAVE2 driver goes with its own release's firmware (iPad port)
+	# video encoder firmware from $ver_18: the 18 kernel's AppleAVE2 driver goes with its own release's firmware (iPad port)
 	[[ -s "$deps_path/AVE18.im4p" ]] || zip_get "$ipsw_18" Firmware/ave/AppleAVE2FW_H9.im4p "$deps_path/AVE18.im4p"
 	# AOP firmware: iPhone 7 15.8.8 (t8010aop), not iPad 7 17 (ipad7caop). The 17 kernel doesn't look up AOP by name
 	# (no firmware-name string in kc), so the file-path (FUD/AOP.img4) is what matters. Keep iPhone hardware match.
@@ -519,12 +530,26 @@ function check_install_deps
 {
 	local free_gb
 
-	# iPadOS 18.7.12 root + SystemOS + AppOS cryptexes (+ their trust caches and root hashes) for $spoof. The root and
+	# BuildManifest18, the 18 DT donor and the AVE firmware have no build in their names: when they come from another iOS 18
+	# release than $build_18, fetch them again. Only here (not in check_and_get_deps), so booting an installed phone stays offline.
+	if [[ "$(PlistBuddy -c 'Print :ProductBuildVersion' "$deps_path/BuildManifest18.plist" 2> /dev/null || true)" != "$build_18" ]]
+	then
+		user_message "the cached iOS 18 firmware files are from another release; fetching the $ver_18 ($build_18) ones"
+		# BuildManifest18.plist is replaced last: an interrupted refresh starts over on the next run
+		zip_get "$ipsw_18" BuildManifest.plist "$deps_path/BuildManifest18new.plist"
+		[[ "$(PlistBuddy -c 'Print :ProductBuildVersion' "$deps_path/BuildManifest18new.plist")" == "$build_18" ]] \
+			|| { user_message "ipsw_18 is not build $build_18"; exit 1 }
+		zip_get "$ipsw_18" "$(manifest_path DeviceTree Erase 18new)" "$deps_path/DeviceTree18.$spoof.im4p"
+		zip_get "$ipsw_18" Firmware/ave/AppleAVE2FW_H9.im4p "$deps_path/AVE18.im4p"
+		mv -f "$deps_path/BuildManifest18new.plist" "$deps_path/BuildManifest18.plist"
+	fi
+
+	# iPadOS $ver_18 root + SystemOS + AppOS cryptexes (+ their trust caches and root hashes) for $spoof. The root and
 	# SystemOS images are AEA-encrypted in the IPSW (.dmg.aea): fetched as zip members, then decrypted by the pinned ipsw
 	# (`ipsw fw aea`, which gets each file's key from Apple's key service using the auth data in the file's header; AEA is
 	# authenticated, so a good decrypt also checks integrity). The decrypted images are raw APFS containers (UDRW), which
 	# is what apfs_invert wants. Recipe and sizes from the iPad Pro 2 18 port (PORT_LOG 2026-12-02 / 2026-12-03).
-	local d18="$deps_path/18images"
+	local d18="$images18_path" old18
 	if [[ ! -e "$d18/.complete" ]]
 	then
 		local k f n
@@ -532,7 +557,7 @@ function check_install_deps
 		mkdir -p "$d18"
 		if [[ -n "$IMAGES18" ]]
 		then
-			user_message "taking the 18.7.12 images from $IMAGES18"
+			user_message "taking the $ver_18 images from $IMAGES18"
 			for k f in OS root.dmg Cryptex1,SystemOS os.dmg Cryptex1,AppOS app.dmg
 			do
 				n="$(manifest_path $k Erase 18)"; n="${n:t}"; n="${n%.aea}"
@@ -541,8 +566,8 @@ function check_install_deps
 			done
 		else
 			free_gb=$(( $(df -k "$deps_path" | awk 'NR == 2 { print $4 }') / 1024 / 1024 ))
-			(( free_gb >= 20 )) || { user_message "the iPadOS 18.7.12 images need about 20 GB free while decrypting; only $free_gb GB free"; exit 1 }
-			user_prompt_enter 'missing the iPadOS 18.7.12 images (7.5 GB download, 10.8 GB once decrypted), enter to fetch them'
+			(( free_gb >= 20 )) || { user_message "the iPadOS $ver_18 images need about 20 GB free while decrypting; only $free_gb GB free"; exit 1 }
+			user_prompt_enter "missing the iPadOS $ver_18 images (7.5 GB download, 10.8 GB once decrypted), enter to fetch them"
 			get_ipsw_tool
 			for k f in OS root.dmg Cryptex1,SystemOS os.dmg Cryptex1,AppOS app.dmg
 			do
@@ -566,6 +591,10 @@ function check_install_deps
 		zip_get "$ipsw_18" "$(manifest_path Cryptex1,AppVolume Erase 18)" "$d18/app.dmg.root_hash"
 		touch "$d18/.complete"
 	fi
+	for old18 in "$deps_path"/18images*(N/)
+	do
+		[[ "$old18" == "$d18" ]] || user_message "note: deps/${old18:t} holds another iOS 18 release (about 11 GB); you can delete it"
+	done
 
 	# iPhone 7 / 7 Plus files from the 15.8.8 root image (downloaded, mounted read-only, deleted after):
 	# multitouch FW, Wi-Fi BCM4355 C0 FW, camera plists (AVCaptureSession, CameraSetup), VirtualAudio.plugin, audio tunings, thermal plists (all four
@@ -850,7 +879,7 @@ function vol_name
 # Enhanced APFS, e.g. by an earlier RD17), no (names readable, no User), or unknown (no name could be read).
 function detect_data_split
 {
-	local n nm names=
+	local n nm names= hidden=
 	data_split=unknown
 	for n in {1..15}
 	do
@@ -859,13 +888,15 @@ function detect_data_split
 		[[ -n "$nm" ]] || continue
 		names+="s$n=$nm "
 		[[ "$nm" == User ]] && data_split=yes
+		[[ "$nm" == AppleAPFSVolume ]] && hidden=1
 	done
-	[[ $data_split == unknown && -n "$names" ]] && data_split=no
+	# "AppleAPFSVolume" = the 15.8.8 ramdisk can't read that volume's name (Data once 17/18 has used it): not a "no"
+	[[ $data_split == unknown && -n "$names" && -z "$hidden" ]] && data_split=no
 	user_message "APFS volumes: ${names:-<names not readable>} -> Data split for 17: $data_split"
 }
 
 # mount_fakefs: (ramdisk) mount the installed 17 system volume, the one palera1n boots (nvram p1-fakefs-rootdev), on
-# /mnt8 and set $fakefs_dev. Every update install makes a new volume, so its index is not fixed.
+# /mnt8 and set $fakefs_dev. Its index depends on the phone, so it is not fixed (an update install reuses the volume).
 function mount_fakefs
 {
 	fakefs_dev="$(ios_ssh_try /usr/sbin/nvram -p 2>/dev/null | awk '/^p1-fakefs-rootdev/{print $2}' | sed 's/^disk1s/disk0s1s/')"
@@ -896,7 +927,7 @@ function build_overlay
 	# cut the Apple_APFS slice out of a GPT-wrapped ULFO image), so it is just hard-linked (same volume as temp/). ~6.8 GB;
 	# this is what gets scp'd to the device.
 	rm -f root.dmg
-	ln "$deps_path/18images/root.dmg" root.dmg 2> /dev/null || cp "$deps_path/18images/root.dmg" root.dmg
+	ln "$images18_path/root.dmg" root.dmg 2> /dev/null || cp "$images18_path/root.dmg" root.dmg
 	[[ "$(xxd -s 32 -l 4 -p root.dmg)" == '4e585342' ]] || { user_message 'root.dmg does not start with an APFS container'; exit 1 }
 
 	mkdir -p rootmnt
@@ -1199,6 +1230,7 @@ EOF
 
 	# cellular: bbspoof + CommCenter slot swap, iPhone carrier/country bundles, Settings cellular strings
 	build_cell_overlay rootmnt/$cc_rel rootmnt/$loc_rel "$stage"
+	build_texts rootmnt "$stage"
 
 	# FairPlay: the iPad userland's fairplayd.A2 makes SAP setup data Apple's server rejects on iPhone hardware
 	# (fpinit signSapSetup HTTP 500: Weather, Stocks, Maps weather...). iPhones run fairplayd.H2. The 17 port used the
@@ -1428,7 +1460,7 @@ cell_bundles="$deps_path/se2_18/root/System/Library/Carrier Bundles/iPhone"   # 
 #                            SID/TS25 tables) plus the carrier set. The iPad userland has only Carrier Bundles/iPad.
 #                            Newer OTA bundles on the data volume still win over these.
 #   CountryBundles/iPhone    -> iPad (CommCenter, now an iPhone, looks up CountryBundles/iPhone)
-#   Cellular.loctable        plain <loc> tables added (tools/loctable_iphone.py); the stock one kept as .ipad
+#   Cellular.loctable        the iPhone texts added (text_patch, artifacts/texts18); the stock one kept as .ipad
 function build_cell_overlay
 {
 	local cc_src="$1" loc_src="$2" stage="$3"
@@ -1469,8 +1501,54 @@ function build_cell_overlay
 	fi
 
 	cp "$loc_src" "$stage/$loc_rel.ipad"
-	python3 -I "$P/tools/loctable_iphone.py" "$loc_src" "$stage/$loc_rel" > /dev/null || { user_message 'loctable_iphone failed'; exit 1 }
-	[[ -s "$stage/$loc_rel" ]] || cp "$loc_src" "$stage/$loc_rel"
+	# the finished table (texts18). loctable_iphone.py alone, for a table from another build, only gets English complete:
+	# the other languages already have a plain table, with 3 placeholders in it.
+	local st=0
+	text_patch "$loc_rel" "$loc_src" "$stage/$loc_rel" || st=$?
+	if [[ $st == 2 ]]
+	then
+		user_message 'note: Cellular.loctable is not from 18.7.13; mobile data settings get complete text in English only'
+		python3 -I "$P/tools/loctable_iphone.py" "$loc_src" "$stage/$loc_rel" > /dev/null || { user_message 'loctable_iphone failed'; exit 1 }
+		[[ -s "$stage/$loc_rel" ]] || cp "$loc_src" "$stage/$loc_rel"
+	elif [[ $st != 0 ]]
+	then
+		exit 1
+	fi
+}
+
+# iPhone texts (PORT_LOG 2026-12-29): 17 of the iPad's text tables (.loctable) showed raw names on the iPhone, like
+# REACHABLE_KEYBOARD in the keyboard settings. Either the text is only there for iPads ("<lang>~ipad"), or Apple left
+# iPhone-only text out of the iPad's table (then it comes from the SE 2's 18.7.8). artifacts/texts18 has the finished tables
+# as bsdiff patches on the iPad's own files; files.tsv = sha256 before, sha256 after, patch, path. Made by tools/texts.
+texts_path="$artifacts_path/texts18"
+
+function sha256_of { shasum -a 256 "$1" | cut -d' ' -f1 }
+
+# text_patch <path> <the iPad's file> <out>: 0 = made and checked, 1 = failed, 2 = not the 18.7.13 file, nothing written
+function text_patch
+{
+	local base new bsd
+	read -r base new bsd <<< "$(awk -F '\t' -v f="$1" '$4 == f { print $1, $2, $3 }' "$texts_path/files.tsv")"
+	[[ -n "$bsd" && -s "$texts_path/$bsd" ]] || { user_message "missing the patch for $1 (artifacts/texts18)"; return 1 }
+	[[ "$(sha256_of "$2")" == "$base" ]] || return 2
+	mkdir -p "${3:h}"
+	rm -f "$3"
+	/usr/bin/bspatch "$2" "$3" "$texts_path/$bsd" || { user_message "bspatch of $1 failed"; return 1 }
+	[[ "$(sha256_of "$3")" == "$new" ]] || { user_message "$1 came out wrong"; rm -f "$3"; return 1 }
+	chmod 644 "$3"
+}
+
+# build_texts <folder with the iPad's files> <stage dir>: all finished tables into the stage
+function build_texts
+{
+	local base new bsd f n=0
+	while IFS=$'\t' read -r base new bsd f
+	do
+		text_patch "$f" "$1/$f" "$2/$f" || { user_message "could not make $f (not from $ver_18 $build_18?)"; exit 1 }
+		n=$(( n + 1 ))
+	done < "$texts_path/files.tsv"
+	(( n > 0 )) || { user_message 'artifacts/texts18/files.tsv is empty'; exit 1 }
+	user_message "iPhone texts: $n tables"
 }
 
 # install_baseband_links: on the ramdisk, with preboot on /mnt6. Mounts FactoryData (disk0s1s5) on /mnt5 itself.
@@ -1607,7 +1685,7 @@ function build_boot_files
 
 	# cryptex files for preboot/cryptex1/current (ticket named for the spoofed board)
 	mkdir -p cryptex
-	cp "$deps_path/18images/"{os.dmg.trustcache,os.dmg.root_hash,app.dmg.trustcache,app.dmg.root_hash} cryptex/
+	cp "$images18_path/"{os.dmg.trustcache,os.dmg.root_hash,app.dmg.trustcache,app.dmg.root_hash} cryptex/
 	cp im4m "cryptex/apticket.$spoof.$ecid.im4m"
 	# the DT is no longer spoofed: libignition may look the ticket up by the iPhone board name
 	local b
@@ -1625,30 +1703,111 @@ function build_boot_files
 
 # MARK: install
 
+# invert_harmless LOG: does this failed apfs_invert log hold only the complaints a 17/18 Data split causes? Once 17/18 has
+# used the phone, the encrypted User volume (s2) has object map entries with a flag (0x100) newer than this iOS 15.8.8 tool,
+# and an encrypted doc-id tree the tool reads without the key. It counts each unknown flag as a problem and stops with 22
+# before writing anything (first seen 2026-12-22, D101, 18.7.12 -> 18.7.13). Any other complaint = no.
+function invert_harmless
+{
+	grep -q 'nx_mount returned 22' "$1" || return 1
+	grep -q 'unknown flags are set: 0x1[02]4' "$1" || return 1
+	# nothing past the outer mount: the tool had not started to write
+	! grep -qE 'Getting image dstream info|Copying inner volume' "$1" || return 1
+	# every checksum complaint must be about an encrypted tree (object type 0x10000002)
+	local bad="$(grep -c 'obj_checksum_verify:[0-9]*: .* failed' "$1")" enc="$(grep -c 'type 0x10000002/0x22 .*error verifying checksum' "$1")"
+	[[ "$bad" == "$enc" ]] || return 1
+	! grep -E 'nx_check|nx_corruption|obj_|spaceman|error|fail|corrupt' "$1" | grep -qvE \
+		-e 'nx_check_omap:[0-9]+: disk0s1s[0-9]+ omap entry [0-9]+:[0-9]+ unknown flags are set: 0x1[02]4\r?$' \
+		-e "nx_check:[0-9]+: .* skipping check of fs.* because it's encrypted" \
+		-e 'obj_checksum_verify:[0-9]+: disk0s1s[0-9]+ failed: cksum' \
+		-e 'nx_corruption_detected_int:[0-9]+: disk0s1 Container corruption detected by obj_checksum_verify' \
+		-e 'obj_read:[0-9]+: .* type 0x10000002/0x22 .* error verifying checksum' \
+		-e 'nx_check:[0-9]+: .* unable to get doc-id tree: 92' \
+		-e 'nx_mount:[0-9]+: disk0s1 failed nx_check sanity: 22'
+}
+
+# invert_system_volume N: unpack root.dmg into the volume. With the tool's consistency check first; without it (-f) only when
+# the check stopped on nothing but the known harmless complaints.
+function invert_system_volume
+{
+	local tool=/System/Library/Filesystems/apfs.fs/apfs_invert
+	if ios_ssh_try $tool -d /dev/disk0s1 -s $1 -n root.dmg > invert.log 2>&1
+	then
+		tail -n 25 invert.log
+		return 0
+	fi
+	if invert_harmless invert.log
+	then
+		user_message "the iOS 15 tool does not know $(grep -c 'unknown flags are set' invert.log | tr -d ' ') entries iOS 17/18 made (harmless); going on without its check"
+		if ios_ssh_try $tool -f -d /dev/disk0s1 -s $1 -n root.dmg > invert2.log 2>&1
+		then
+			tail -n 25 invert2.log
+			return 0
+		fi
+		mv invert2.log invert.log
+	fi
+	cp invert.log "$P/invert_failed.log" 2> /dev/null || true
+	tail -n 30 invert.log
+	user_message "unpacking the system failed. Full log: $P/invert_failed.log"
+	exit 1
+}
+
 function do_install
 {
-	user_message 'adding new system volume'
+	user_message 'preparing the system volume'
 
-	# A previous failed run may have left a Xystem volume (newfs_apfs -v Xystem then fails with "File exists").
-	# Reuse it: a stray is a volume at s7+ NAMED Xystem that holds our root.dmg and has no /System. Only Xystem-named
-	# volumes are mounted: after the RD17 split the encrypted System Data volume is s9, and mounting it from this SEP-less
-	# ramdisk would hang (as s2 does). If names can't be read, no volume is probed and a new one is made.
-	local new_vol= n d
+	# The system volume is made with the Recovery role (role=r), and APFS allows one volume per role: with an iOS 17/18 system
+	# already installed, a second newfs_apfs -A fails with "File exists", whatever the name (2026-12-22, first 18-over-18
+	# update). So an existing Xystem volume is reformatted in place: same device number, role and UUID, and its ~7 GB are
+	# reclaimed. Data (s2, s9) is not touched. Only Xystem-named volumes are looked at: after the RD17 split the encrypted
+	# System Data volume is s9, and mounting it from this SEP-less ramdisk would hang (as s2 does).
+	local new_vol= n d old_sys old_build state
+	# a spoken answer, not an exit code: a dropped connection must never look like "no system here"
+	local has_sys='if [ -e /mnt8/System ]; then echo system; else echo empty; fi'
 	for n in 7 8 9 10 11 12 13 14 15
 	do
 		d=disk0s1s$n
 		ios_ssh_try test -e /dev/$d || continue
 		[[ "$(vol_name $n)" == Xystem ]] || continue
-		ios_ssh_try /sbin/mount_apfs -o rw /dev/$d /mnt8 > /dev/null 2>&1 || continue
-		if ios_ssh_try test -e /mnt8/root.dmg && ! ios_ssh_try test -e /mnt8/System
+		# what is on it: an installed system (ask first), or the empty / half-copied leftover of a failed run
+		old_sys=1 old_build='unknown version'
+		if ios_ssh_try /sbin/mount_apfs -o ro /dev/$d /mnt8 > /dev/null 2>&1
 		then
-			ios_ssh rm -f /mnt8/root.dmg
+			state="$(ios_ssh "$has_sys")"
+			if [[ "$state" != empty ]]
+			then
+				ios_ssh_try cat /mnt8/System/Library/CoreServices/SystemVersion.plist > SystemVersion_old.plist || true
+				old_build="$(PlistBuddy -c 'Print :ProductVersion' SystemVersion_old.plist 2> /dev/null || echo 'unknown version')"
+			else
+				old_sys=
+			fi
 			ios_ssh /sbin/umount /mnt8
-			new_vol=$d
+		fi
+		if [[ -n "$old_sys" ]]
+		then
+			user_message "iOS $old_build is installed on /dev/$d. It gets erased and replaced by $ver_18; your apps, photos and settings are on"
+			user_message 'other volumes and stay. If the copy is interrupted the iPhone cannot boot until you run this install again.'
+			if ! user_prompt_yes_no "replace iOS $old_build with $ver_18?"
+			then
+				user_message 'the iPhone has not been modified'
+				ios_ssh /sbin/reboot
+				exit 0
+			fi
+		else
 			user_message "reusing the leftover system volume /dev/$d from a previous run"
-			break
+		fi
+		ios_ssh_try /sbin/newfs_apfs -D -o role=r -v Xystem /dev/$d || { user_message "could not reformat /dev/$d"; exit 1 }
+		# never go on with the old files still there
+		ios_ssh /sbin/mount_apfs -o ro /dev/$d /mnt8
+		state="$(ios_ssh "$has_sys")"
+		if [[ "$state" != empty ]]
+		then
+			user_message "/dev/$d still has the old system after the reformat"
+			exit 1
 		fi
 		ios_ssh /sbin/umount /mnt8
+		new_vol=$d
+		break
 	done
 
 	if [[ -z "$new_vol" ]]
@@ -1671,12 +1830,12 @@ function do_install
 
 	user_message 'sending root filesystem (slow)'
 
-	ios_scp_to root.dmg /mnt8/root.dmg       # hard link to deps/18images/root.dmg (build_overlay)
+	ios_scp_to root.dmg /mnt8/root.dmg       # hard link to $images18_path/root.dmg (build_overlay)
 	ios_ssh /sbin/umount /mnt8
 
 	user_message 'inverting system volume'
 
-	ios_ssh /System/Library/Filesystems/apfs.fs/apfs_invert -d /dev/disk0s1 -s $vol_num -n root.dmg
+	invert_system_volume $vol_num
 
 	ios_ssh /sbin/mount_apfs /dev/disk0s1s6 /mnt6
 	ios_ssh /sbin/mount_apfs /dev/$new_vol /mnt8
@@ -1684,8 +1843,8 @@ function do_install
 	user_message 'sending cryptexes (slow)'
 
 	ios_ssh mkdir -p /mnt6/cryptex1/current /mnt6/Cryptexes/OS /mnt6/Cryptexes/App
-	ios_scp_to "$deps_path/18images/os.dmg" /mnt6/cryptex1/current/os.dmg
-	ios_scp_to "$deps_path/18images/app.dmg" /mnt6/cryptex1/current/app.dmg
+	ios_scp_to "$images18_path/os.dmg" /mnt6/cryptex1/current/os.dmg
+	ios_scp_to "$images18_path/app.dmg" /mnt6/cryptex1/current/app.dmg
 
 	user_message 'adding iPhone 7 files and boot files'
 
@@ -1780,22 +1939,12 @@ function boot_device
 			continue
 		fi
 
-		# yolodfu: send unsigned LLB via the active pwn exploit. Keep stderr so we see the irecovery error.
+		# yolodfu: send unsigned LLB via the active pwn exploit, then go straight to palera1n (same fix as the iPad Pro 2
+		# iPadOS 26 port). After the LLB the device normally LEAVES 'MODE: DFU', so requiring DFU here failed good boots,
+		# and any irecovery call in this window claims the USB device palera1n needs. No USB access until palera1n.
 		local yolo_err
 		yolo_err="$(irecovery -f "$persistent_path/llb.img4" 2>&1 1>/dev/null)" || true
-		sleep 5
-
-		st="$(irecovery -q 2> /dev/null | tr '\n' ' ')"
-		if [[ "$st" != *'MODE: DFU'* ]]
-		then
-			user_message "something went wrong with yolodfu, please retry"
-			user_message "  irecovery -q now: ${st:-<no device>}"
-			[[ -n "$yolo_err" ]] && user_message "  irecovery -f said: $yolo_err"
-			# a mode other than DFU means iBoot got control; reset to get back to DFU for the retry
-			irecovery -c reset > /dev/null 2>&1 || true
-			sleep 2
-			continue
-		fi
+		[[ -n "$yolo_err" ]] && user_message "irecovery -f said: $yolo_err"
 
 		break
 	done
@@ -1904,6 +2053,59 @@ then
 	install_baseband_links
 	ios_ssh /sbin/umount /mnt6
 	user_message 'cellular setup installed. rebooting; re-run the script to boot.'
+	ios_ssh /sbin/reboot
+	exit 0
+fi
+
+# TEXTS_ONLY=1: ramdisk, put just the iPhone texts (texts18) on an already-installed 18.7.13. The iPad's tables are read from the
+# phone and patched on the Mac; every table is checked before anything is written and read back after. Safe to repeat.
+if [[ -n "$TEXTS_ONLY" ]]
+then
+	user_dfu_helper
+	check_model
+	boot_ssh_ramdisk
+	mount_fakefs
+
+	user_message "reading the text tables from $fakefs_dev"
+	rm -rf texts_src texts_stage texts_back texts.tar
+	mkdir -p texts_src texts_stage texts_back
+	texts_todo=()
+	while IFS=$'\t' read -r -u 3 base new bsd f
+	do
+		mkdir -p "texts_src/${f:h}"
+		ios_ssh cat /mnt8/$f > "texts_src/$f"
+		[[ "$(sha256_of "texts_src/$f")" == "$new" ]] && continue      # done before
+		# Cellular.loctable was replaced by the install; the iPad's own is next to it
+		if [[ $f == $loc_rel ]] && ios_ssh_try test -e /mnt8/$f.ipad; then ios_ssh cat /mnt8/$f.ipad > "texts_src/$f"; fi
+		st=0; text_patch "$f" "texts_src/$f" "texts_stage/$f" || st=$?
+		if [[ $st != 0 ]]
+		then
+			[[ $st == 2 ]] && user_message "$f on the iPhone is not the $ver_18 ($build_18) one. If it runs another build, update it with a normal install; if not, try TEXTS_ONLY=1 once more"
+			user_message 'the iPhone has not been modified'
+			ios_ssh_try /sbin/umount /mnt8 > /dev/null 2>&1 || true
+			ios_ssh /sbin/reboot
+			exit 1
+		fi
+		texts_todo+=("$f")
+	done 3< "$texts_path/files.tsv"
+
+	if (( $#texts_todo ))
+	then
+		tar --no-mac-metadata --uid 0 --gid 0 --uname root --gname wheel -cf texts.tar -C texts_stage $texts_todo
+		ios_scp_to texts.tar /mnt8/texts.tar
+		ios_ssh /usr/bin/tar -xf /mnt8/texts.tar -C /mnt8 -m --no-overwrite-dir
+		ios_ssh rm /mnt8/texts.tar
+		for f in $texts_todo
+		do
+			ios_ssh cat /mnt8/$f > texts_back/table
+			[[ "$(sha256_of texts_back/table)" == "$(sha256_of "texts_stage/$f")" ]] || { user_message "$f did not arrive intact; run TEXTS_ONLY=1 again"; exit 1 }
+		done
+		user_message "iPhone texts: $#texts_todo tables installed and checked"
+	else
+		user_message 'iPhone texts: already installed, nothing to do'
+	fi
+	ios_ssh_try /sbin/umount /mnt8 > /dev/null 2>&1 || true
+	user_message 'rebooting; re-run the script to boot.'
 	ios_ssh /sbin/reboot
 	exit 0
 fi
@@ -2131,8 +2333,8 @@ fi
 
 user_message 'before proceeding, please make sure that'
 user_message '• important data is backed up'
-user_message '• the iPhone is on iOS 15.8.8, set up and activated'
-user_message '• \e[4mno passcode\e[24m and no Touch ID are set'
+user_message '• the iPhone is on iOS 15.8.8, set up and activated, with \e[4mno passcode\e[24m and no Touch ID'
+user_message '• or it already runs iOS 18 from this script (update: passcode and Touch ID can stay)'
 
 user_dfu_helper
 check_model                              # $model, $size, $model_dir, $llb_family
