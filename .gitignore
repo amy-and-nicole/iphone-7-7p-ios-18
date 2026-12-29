@@ -1,4 +1,7 @@
 .DS_Store
+.irecovery
+__pycache__/
+*.pyc
 deps
 temp
 boot_*

@@ -27,7 +27,15 @@
 
 set -eo pipefail
 here="${0:A:h}"
-path=("$here/../artifacts/tools" "$here/../deps/SSHRD_Script/Darwin" $path)
+if [[ "$(uname -s)" == Darwin ]]; then
+	sshrd_bin="$here/../deps/SSHRD_Script/Darwin"
+	path=("$here/../artifacts/tools/mac" "$sshrd_bin" $path)
+	fsize() { stat -f %z "$1"; }
+else
+	sshrd_bin="$here/../deps/SSHRD_Script/Linux"
+	path=("$here/../tools/linux" "$here/../artifacts/tools/linux" "$sshrd_bin" $path)
+	fsize() { stat -c %s "$1"; }
+fi
 
 : ${SRC_IM4P:="$here/../deps/sep-firmware.j121.im4p"}         # iPad Pro 2 17.7 IPSW (run.tool fetches it)
 : ${SRC_IVKEY:=c792fd7b31e778485c0c1f3018e1858c72dec944f478740c6fbb96b292e344b2d391a28d49e42d0d1782858f5daa679b}
@@ -66,7 +74,7 @@ img4 -i "$SRC_IM4P" -o "$w/dec.bin" -k "$SRC_IVKEY" > /dev/null
 dd if="$w/dec.bin" bs=65536 skip=1 of="$w/lzvn.bin" 2> /dev/null
 lzvn -d "$w/lzvn.bin" "$w/sep.bin"
 
-echo "compressed size field (offset 16): $(hexat "$w/dec.bin" 16 4), LZVN data: $(stat -f %z "$w/lzvn.bin") bytes"
+echo "compressed size field (offset 16): $(hexat "$w/dec.bin" 16 4), LZVN data: $(fsize "$w/lzvn.bin") bytes"
 echo "chip id  @ $CHIPID_OFF: $(hexat "$w/sep.bin" $CHIPID_OFF 1) -> 10"
 echo "crc32    @ $CRC_OFF: $(hexat "$w/sep.bin" $CRC_OFF 4) -> 00bf00bf"
 echo "stub     @ $STUB_OFF: $(hexat "$w/dec.bin" $STUB_OFF 4) -> 00f020e3"
@@ -81,7 +89,7 @@ dd conv=notrunc bs=65536 seek=1 if="$w/lzvn2.bin" of="$w/dec.bin" 2> /dev/null
 
 # boot stub patches (outside the LZVN data): checksum after decompression off, new compressed size
 put "$w/dec.bin" $STUB_OFF 00f020e3
-size=$(stat -f %z "$w/lzvn2.bin")
+size=$(fsize "$w/lzvn2.bin")
 put "$w/dec.bin" 16 "$(printf '%02x%02x%02x%02x' $(( size & 255 )) $(( size >> 8 & 255 )) $(( size >> 16 & 255 )) $(( size >> 24 & 255 )))"
 echo "new LZVN data: $size bytes"
 

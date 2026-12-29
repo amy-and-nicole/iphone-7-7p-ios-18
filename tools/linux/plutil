@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Minimal Linux replacement for macOS plutil (uses Python stdlib plistlib).
+
+Supports the subset used by ios18iphone7:
+  plutil -convert (xml1|binary1|json) [-o <out>] <file>...
+  plutil -extract <keypath> raw [-o <out>] <file>
+  plutil -replace <keypath> -json <json> [-o <out>] <file>
+  plutil -p <file>...
+"""
+import json
+import os
+import plistlib
+import pprint
+import sys
+
+
+def load_plist(path):
+    with open(path, 'rb') as f:
+        return plistlib.load(f)
+
+
+def save_plist(path, data, fmt):
+    tmp = path + '.tmp_plutil'
+    with open(tmp, 'wb') as f:
+        if fmt == 'xml1':
+            plistlib.dump(data, f, fmt=plistlib.FMT_XML)
+        elif fmt == 'binary1':
+            plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)
+        elif fmt == 'json':
+            f.write(json.dumps(data, indent=2, default=str).encode('utf-8') + b'\n')
+        else:
+            os.remove(tmp)
+            raise SystemExit(f'plutil: unsupported format: {fmt}')
+    os.replace(tmp, path)
+
+
+def get_keypath(data, keypath):
+    cur = data
+    for part in keypath.split('.'):
+        if isinstance(cur, dict):
+            cur = cur[part]
+        elif isinstance(cur, list):
+            cur = cur[int(part)]
+        else:
+            raise KeyError(part)
+    return cur
+
+
+def set_keypath(data, keypath, value):
+    parts = keypath.split('.')
+    cur = data
+    for part in parts[:-1]:
+        if isinstance(cur, dict):
+            cur = cur[part]
+        elif isinstance(cur, list):
+            cur = cur[int(part)]
+        else:
+            raise KeyError(part)
+    last = parts[-1]
+    if isinstance(cur, dict):
+        cur[last] = value
+    elif isinstance(cur, list):
+        cur[int(last)] = value
+    else:
+        raise KeyError(last)
+
+
+def main(argv):
+    if not argv:
+        raise SystemExit('usage: plutil <command> ...')
+    cmd = argv[0]
+
+    if cmd == '-convert':
+        fmt = argv[1]
+        rest = argv[2:]
+        out = None
+        if '-o' in rest:
+            i = rest.index('-o')
+            out = rest[i + 1]
+            del rest[i:i + 2]
+        for path in rest:
+            data = load_plist(path)
+            save_plist(out if (out and out != '-') else path, data, fmt)
+        return 0
+
+    if cmd == '-extract':
+        keypath = argv[1]
+        mode = argv[2]
+        rest = argv[3:]
+        if mode != 'raw':
+            raise SystemExit(f'plutil: unsupported extract mode: {mode}')
+        if len(rest) < 1:
+            raise SystemExit('plutil: missing file for -extract')
+        path = rest[-1]
+        try:
+            val = get_keypath(load_plist(path), keypath)
+        except Exception:
+            return 1
+        if isinstance(val, bool):
+            print('true' if val else 'false')
+        elif isinstance(val, (bytes, bytearray)):
+            import base64
+            print(base64.b64encode(val).decode('ascii'))
+        else:
+            print(val)
+        return 0
+
+    if cmd == '-replace':
+        keypath = argv[1]
+        if argv[2] != '-json':
+            raise SystemExit(f'plutil: unsupported -replace type: {argv[2]}')
+        val = json.loads(argv[3])
+        rest = argv[4:]
+        out = None
+        if '-o' in rest:
+            i = rest.index('-o')
+            out = rest[i + 1]
+            del rest[i:i + 2]
+        path = rest[0]
+        with open(path, 'rb') as f:
+            raw = f.read()
+        fmt = 'binary1' if raw.startswith(b'bplist') else 'xml1'
+        data = plistlib.loads(raw)
+        set_keypath(data, keypath, val)
+        save_plist(out or path, data, fmt)
+        return 0
+
+    if cmd == '-p':
+        for path in argv[1:]:
+            data = load_plist(path)
+            pprint.pprint(data, width=120)
+        return 0
+
+    raise SystemExit(f'plutil: unsupported command: {cmd}')
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

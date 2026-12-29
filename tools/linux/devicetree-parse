@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Pure-Python Linux replacement for khanhduytran0/devicetree-parse.
+
+Reads an Apple binary IODeviceTree file and emits JSON to stdout matching the
+schema expected by tools/dt_add17.py and tools/dt_add18.py:
+  {"device-tree": [ {"name": ..., "length": ..., "flags": ..., "disp": ..., "value": ...}, [child...], ... ]}
+"""
+import base64
+import json
+import struct
+import sys
+
+KPROP_NAME_LENGTH = 32
+
+
+def align4(n):
+    return (n + 3) & ~3
+
+
+def is_printable_cstr(raw):
+    if not raw or raw[-1] != 0:
+        return False
+    body = raw[:-1]
+    if not body:
+        return False
+    return all(32 <= b < 127 for b in body)
+
+
+def encode_value(name, raw):
+    if name == 'AAPL,phandle' and len(raw) == 4:
+        return 2, struct.unpack_from('<I', raw, 0)[0]
+    if name == 'name' and is_printable_cstr(raw):
+        return 1, raw[:-1].decode('ascii')
+    if len(raw) == 4 and not is_printable_cstr(raw):
+        return 2, struct.unpack_from('<I', raw, 0)[0]
+    if is_printable_cstr(raw):
+        return 1, raw[:-1].decode('ascii')
+    return 0, base64.b64encode(raw).decode('ascii')
+
+
+def parse_node(data, off):
+    n_props, n_children = struct.unpack_from('<II', data, off)
+    off += 8
+    node = []
+    for _ in range(n_props):
+        raw_name = data[off:off + KPROP_NAME_LENGTH]
+        name = raw_name.split(b'\x00', 1)[0].decode('ascii', errors='replace')
+        length_flags = struct.unpack_from('<I', data, off + KPROP_NAME_LENGTH)[0]
+        length = length_flags & 0x7FFFFFFF
+        flags = (length_flags >> 31) & 1
+        off += KPROP_NAME_LENGTH + 4
+        raw_val = data[off:off + length]
+        off += align4(length)
+        disp, val = encode_value(name, raw_val)
+        node.append({
+            'name': name,
+            'length': length,
+            'flags': flags,
+            'disp': disp,
+            'value': val,
+        })
+    for _ in range(n_children):
+        child, off = parse_node(data, off)
+        node.append(child)
+    return node, off
+
+
+def main(argv):
+    if len(argv) < 1:
+        sys.exit('usage: devicetree-parse <devicetree.bin>')
+    with open(argv[0], 'rb') as f:
+        data = f.read()
+    tree, _ = parse_node(data, 0)
+    json.dump({'device-tree': tree}, sys.stdout, indent=2)
+    sys.stdout.write('\n')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Linux replacement for macOS `codesign` tailored to ios18iphone7.
+
+- Parses Mach-O LC_CODE_SIGNATURE directly in pure Python for:
+    codesign -d --entitlements (:-|-) [--xml] <path>
+    codesign -dv[vv] <path>   (prints Identifier= and CDHash= to stderr)
+    codesign -v <path>
+- Delegates signing and signature removal to `ldid` (from PATH or Theos):
+    codesign --remove-signature <path>
+    codesign -f -s - [-i <id>] [--entitlements <plist>] [--generate-entitlement-der] [--pagesize <n>] <path>
+"""
+import hashlib
+import os
+import plistlib
+import shutil
+import struct
+import subprocess
+import sys
+
+LC_CODE_SIGNATURE = 0x1D
+MH_MAGIC_64 = 0xFEEDFACF
+FAT_MAGIC = 0xCAFEBABE
+FAT_CIGAM = 0xBEBAFECA
+
+CSMAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0
+CSMAGIC_CODEDIRECTORY = 0xFADE0C02
+CSMAGIC_EMBEDDED_ENTITLEMENTS = 0xFADE7171
+
+CSSLOT_CODEDIRECTORY = 0
+CSSLOT_ENTITLEMENTS = 5
+CSSLOT_ALTERNATE_CODEDIRECTORIES = 0x1000
+
+CS_HASHTYPE_SHA1 = 1
+CS_HASHTYPE_SHA256 = 2
+CS_HASHTYPE_SHA256_TRUNCATED = 3
+CS_HASHTYPE_SHA384 = 4
+
+
+def find_ldid():
+    here = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.dirname(os.path.dirname(here))
+    cands = [os.path.join(repo_root, 'artifacts', 'tools', 'linux', 'ldid')]
+    p = shutil.which('ldid')
+    if p:
+        cands.append(p)
+    theos = os.environ.get('THEOS')
+    if theos:
+        cands.append(os.path.join(theos, 'toolchain', 'linux', 'iphone', 'bin', 'ldid'))
+    cands += ['/usr/local/bin/ldid', '/usr/bin/ldid']
+    for cand in cands:
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def resolve_macho(path):
+    """If path is a bundle directory, return its CFBundleExecutable path."""
+    if os.path.isdir(path):
+        for ip in (os.path.join(path, 'Info.plist'), os.path.join(path, 'Contents', 'Info.plist')):
+            if os.path.isfile(ip):
+                with open(ip, 'rb') as f:
+                    d = plistlib.load(f)
+                exe = d.get('CFBundleExecutable')
+                if exe:
+                    base = os.path.dirname(ip)
+                    for cand in (os.path.join(base, exe), os.path.join(base, 'MacOS', exe)):
+                        if os.path.isfile(cand):
+                            return cand
+    return path
+
+
+def get_codesig_blob(macho_path):
+    with open(macho_path, 'rb') as f:
+        data = f.read()
+    if len(data) < 32:
+        return None
+    magic = struct.unpack_from('<I', data, 0)[0]
+    if magic != MH_MAGIC_64:
+        return None
+    ncmds = struct.unpack_from('<I', data, 16)[0]
+    off = 32
+    for _ in range(ncmds):
+        if off + 8 > len(data):
+            break
+        cmd, cmdsize = struct.unpack_from('<II', data, off)
+        if cmd == LC_CODE_SIGNATURE and cmdsize >= 16:
+            dataoff, datasize = struct.unpack_from('<II', data, off + 8)
+            return data[dataoff:dataoff + datasize]
+        off += cmdsize
+    return None
+
+
+def parse_superblob(blob):
+    if not blob or len(blob) < 12:
+        return {}
+    magic, length, count = struct.unpack_from('>III', blob, 0)
+    if magic != CSMAGIC_EMBEDDED_SIGNATURE:
+        return {}
+    slots = {}
+    for i in range(count):
+        if 12 + (i + 1) * 8 > len(blob):
+            break
+        slot_type, slot_off = struct.unpack_from('>II', blob, 12 + i * 8)
+        if slot_off + 8 <= len(blob):
+            smagic, slen = struct.unpack_from('>II', blob, slot_off)
+            slots[slot_type] = (smagic, blob[slot_off:slot_off + slen])
+    return slots
+
+
+def parse_codedir(cd_blob):
+    """Return (identifier, cdhash_hex) from a CodeDirectory blob."""
+    if len(cd_blob) < 44:
+        return None, None
+    magic, length, version, flags, hash_off, ident_off, n_special, n_code, code_limit, hash_size, hash_type = (
+        struct.unpack_from('>IIIIIIIIIbb', cd_blob, 0)
+    )
+    if magic != CSMAGIC_CODEDIRECTORY:
+        return None, None
+    ident = None
+    if ident_off and ident_off < len(cd_blob):
+        ident = cd_blob[ident_off:].split(b'\x00', 1)[0].decode('utf-8', errors='replace')
+    if hash_type == CS_HASHTYPE_SHA1:
+        digest = hashlib.sha1(cd_blob).hexdigest()
+    elif hash_type in (CS_HASHTYPE_SHA256, CS_HASHTYPE_SHA256_TRUNCATED):
+        digest = hashlib.sha256(cd_blob).hexdigest()[:40]
+    elif hash_type == CS_HASHTYPE_SHA384:
+        digest = hashlib.sha384(cd_blob).hexdigest()[:40]
+    else:
+        digest = hashlib.sha256(cd_blob).hexdigest()[:40]
+    return ident, digest
+
+
+def cmd_dump(path, want_ents, ent_target, verbose):
+    macho = resolve_macho(path)
+    blob = get_codesig_blob(macho)
+    if not blob:
+        print(f'{path}: code object is not signed at all', file=sys.stderr)
+        return 1
+    slots = parse_superblob(blob)
+    if not slots:
+        print(f'{path}: invalid code signature', file=sys.stderr)
+        return 1
+
+    if want_ents:
+        ent_entry = slots.get(CSSLOT_ENTITLEMENTS)
+        if ent_entry and ent_entry[0] == CSMAGIC_EMBEDDED_ENTITLEMENTS:
+            xml = ent_entry[1][8:]
+            if ent_target in ('-', ':-'):
+                sys.stdout.buffer.write(xml)
+                sys.stdout.buffer.flush()
+            else:
+                with open(ent_target, 'wb') as f:
+                    f.write(xml)
+        return 0
+
+    # Prefer SHA-256 alternate CodeDirectory if present, else main CodeDirectory
+    cd_entry = slots.get(CSSLOT_CODEDIRECTORY)
+    alt_entry = slots.get(CSSLOT_ALTERNATE_CODEDIRECTORIES)
+    if verbose >= 2 and alt_entry and alt_entry[0] == CSMAGIC_CODEDIRECTORY:
+        ident, cdhash = parse_codedir(alt_entry[1])
+    elif cd_entry and cd_entry[0] == CSMAGIC_CODEDIRECTORY:
+        ident, cdhash = parse_codedir(cd_entry[1])
+    else:
+        ident, cdhash = None, None
+
+    if ident:
+        print(f'Identifier={ident}', file=sys.stderr)
+    if verbose >= 2 and cdhash:
+        print(f'CDHash={cdhash}', file=sys.stderr)
+    return 0
+
+
+def cmd_verify(path):
+    macho = resolve_macho(path)
+    blob = get_codesig_blob(macho)
+    if not blob or not parse_superblob(blob):
+        print(f'{path}: code object is not signed at all', file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_sign(paths, ident, ent_file, remove):
+    ldid = find_ldid()
+    if not ldid:
+        print('codesign (linux shim): ldid not found on PATH', file=sys.stderr)
+        return 1
+    rc = 0
+    for p in paths:
+        if remove:
+            r = subprocess.run([ldid, '-r', p])
+            if r.returncode != 0:
+                rc = r.returncode
+            continue
+        args = [ldid]
+        if ident:
+            args.append(f'-I{ident}')
+        if ent_file and os.path.isfile(ent_file) and os.path.getsize(ent_file) > 0:
+            args.append(f'-S{ent_file}')
+        else:
+            args.append('-S')
+        args.append(p)
+        r = subprocess.run(args)
+        if r.returncode != 0:
+            rc = r.returncode
+    return rc
+
+
+def main(argv):
+    dump = False
+    verify = False
+    remove = False
+    want_ents = False
+    ent_target = None
+    ent_file = None
+    ident = None
+    verbose = 0
+    files = []
+
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == '-d':
+            dump = True
+        elif a == '-dv':
+            dump = True
+            verbose = max(verbose, 1)
+        elif a == '-dvv':
+            dump = True
+            verbose = max(verbose, 2)
+        elif a == '-dvvv':
+            dump = True
+            verbose = max(verbose, 3)
+        elif a in ('-v', '--verify'):
+            verify = True
+        elif a == '--remove-signature':
+            remove = True
+        elif a == '--entitlements':
+            i += 1
+            if i >= len(argv):
+                return 2
+            want_ents = True
+            ent_target = argv[i]
+            ent_file = argv[i]
+        elif a.startswith('--entitlements='):
+            want_ents = True
+            ent_target = a.split('=', 1)[1]
+            ent_file = ent_target
+        elif a == '-i':
+            i += 1
+            ident = argv[i]
+        elif a == '--identifier':
+            i += 1
+            ident = argv[i]
+        elif a in ('-s', '--sign', '--pagesize'):
+            i += 1  # consume value
+        elif a in ('-f', '--force', '--deep', '--xml', '--generate-entitlement-der', '--timestamp=none'):
+            pass
+        elif a.startswith('--preserve-metadata='):
+            pass
+        elif a.startswith('-') and a != '-':
+            pass
+        else:
+            files.append(a)
+        i += 1
+
+    if not files:
+        return 2
+    if dump:
+        rc = 0
+        for f in files:
+            r = cmd_dump(f, want_ents, ent_target, verbose)
+            if r != 0:
+                rc = r
+        return rc
+    if verify:
+        rc = 0
+        for f in files:
+            r = cmd_verify(f)
+            if r != 0:
+                rc = r
+        return rc
+    return cmd_sign(files, ident, ent_file if want_ents else None, remove)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
