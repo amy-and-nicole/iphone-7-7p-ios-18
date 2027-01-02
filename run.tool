@@ -990,9 +990,19 @@ function build_overlay
 	done
 
 	# audio: 15's VirtualAudio.plugin (routing info for the iPhone 7 / 7 Plus) and Nicole's feature flags to load
-	# the 15 speaker protection model, as in the 16 port.
+	# the 15 speaker protection model, as in the 16 port. Patch VirtualAudio for iOS 18 (tools/vafix/patch_virtualaudio.py:
+	# Bluetooth 'avap' CFRelease UAF and incompatible iOS 15 'oswg' workgroup registration; skips safely if bytes don't match).
 	mkdir -p "$stage/Library/Audio/Plug-Ins/HAL" "$stage/System/Library/FeatureFlags/Domain"
 	cp -a "$src/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin" "$stage/Library/Audio/Plug-Ins/HAL/"
+	local va="$stage/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin/VirtualAudio"
+	local va_out
+	va_out=$(python3 -I "$P/tools/vafix/patch_virtualaudio.py" "$va") || { user_message 'VirtualAudio patch failed'; exit 1 }
+	if [[ $va_out == patched* ]]; then
+		codesign --remove-signature "$va" \
+			&& codesign -f -s - -i com.apple.audio.CoreAudio.VirtualAudio "$va" 2> /dev/null \
+			&& codesign -v "$va" 2> /dev/null \
+			|| { user_message 'codesign of VirtualAudio failed'; exit 1 }
+	fi
 	cp rootmnt/System/Library/FeatureFlags/Domain/VirtualAudio.plist VirtualAudio.plist
 	PlistBuddy VirtualAudio.plist -c 'delete siri_ducking_for_speaker' 2> /dev/null || true
 	PlistBuddy VirtualAudio.plist -c 'delete siri_recording_flexibility' 2> /dev/null || true
