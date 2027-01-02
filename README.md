@@ -79,6 +79,10 @@ Doesn't work / not tested:
 
 ## Changelog
 
+### Jan 1, 2027
+
+- Memory limits made for iOS 18, so fewer programs should be closed for lack of memory.
+
 ### Dec 29, 2026
 
 - The script now installs iOS 18.7.13, updated from 18.7.12;

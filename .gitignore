@@ -1,5 +1,14 @@
+# downloads and build outputs (run.tool fetches/builds these)
+/deps/
+/temp/
+# per-iPhone boot files (personalized with that phone's ticket)
+/boot_*/
+# the phone's SSH key: made by run.tool on first run, never shipped
+/artifacts/portssh_key
+/artifacts/portssh_key.pub
 .DS_Store
-deps
-temp
-boot_*
-artifacts/portssh_key*
+# debug output from runs (boot logs, nvram dumps, diag pulls, build logs)
+/boot_*.log
+/nvram_*.txt
+/diag_*/
+/*.log

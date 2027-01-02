@@ -85,6 +85,8 @@
 #                                  baseband/FDR links). Safe to repeat.
 #      TEXTS_ONLY=1                put just the iPhone texts on an installed 18.7.13 (settings that showed names like
 #                                  REACHABLE_KEYBOARD). Needs no iOS images. Safe to repeat.
+#      LIMITS_ONLY=1               put just the memory limits file on an installed iOS 18 (without it every program may use 1450 MB,
+#                                  and apps get closed for lack of memory). Needs no iOS images. Safe to repeat.
 #      DT_ONLY=1                   rebuild and overwrite just the device tree (devicetred.img4) in preboot
 #      FW_ONLY=1                   re-wrap and overwrite just the FUD coprocessor firmwares (AOP, EVA) in preboot
 #      KC_ONLY=1                   overwrite just the kernelcache (kernelcachd) in preboot
@@ -1440,6 +1442,13 @@ EOF
 	trap - EXIT
 	rmdir rootmnt
 
+	# memory limits (../jetsam): launchd reads the file named after the board; the iPad system has none for an iPhone 7
+	local lim=com.apple.jetsamproperties.${(U)model%ap}.plist
+	[[ -s "$artifacts_path/limits18/$lim" ]] || { user_message "missing artifacts/limits18/$lim"; exit 1 }
+	mkdir -p "$stage/System/Library/LaunchDaemons"
+	cp "$artifacts_path/limits18/$lim" "$stage/System/Library/LaunchDaemons/$lim"
+	chmod 644 "$stage/System/Library/LaunchDaemons/$lim"
+
 	tar --no-mac-metadata --uid 0 --gid 0 --uname root --gname wheel -cf overlay.tar -C "$stage" .
 	rm -rf "$stage"
 }
@@ -2107,6 +2116,42 @@ then
 	ios_ssh_try /sbin/umount /mnt8 > /dev/null 2>&1 || true
 	user_message 'rebooting; re-run the script to boot.'
 	ios_ssh /sbin/reboot
+	exit 0
+fi
+
+# LIMITS_ONLY=1: ramdisk, put just the memory limits file (artifacts/limits18, made by ../jetsam) on an already-installed iOS 18. It is
+# sent under another name and only takes its place once it was read back right. Safe to repeat.
+if [[ -n "$LIMITS_ONLY" ]]
+then
+	user_dfu_helper
+	check_model
+	lim=com.apple.jetsamproperties.${(U)model%ap}.plist
+	lim_dir=/mnt8/System/Library/LaunchDaemons
+	[[ -s "$artifacts_path/limits18/$lim" ]] || { user_message "missing artifacts/limits18/$lim"; exit 1 }
+	boot_ssh_ramdisk
+	mount_fakefs
+	lim_ver="$(ios_ssh cat /mnt8/System/Library/CoreServices/SystemVersion.plist | plutil -extract ProductVersion raw - 2> /dev/null || true)"
+	lim_ok=
+	if [[ "$lim_ver" != 18.* ]]
+	then
+		user_message "the iPhone has iOS '$lim_ver', not 18; it has not been modified"
+	else
+		ios_scp_to "$artifacts_path/limits18/$lim" $lim_dir/$lim.new
+		if [[ "$(ios_ssh cat $lim_dir/$lim.new | shasum -a 256)" == "$(shasum -a 256 < "$artifacts_path/limits18/$lim")" ]]
+		then
+			ios_ssh "/usr/sbin/chown 0:0 $lim_dir/$lim.new && chmod 644 $lim_dir/$lim.new && mv $lim_dir/$lim.new $lim_dir/$lim"
+			lim_ok=1
+			user_message "memory limits for the $model_string installed and checked"
+		else
+			ios_ssh rm -f $lim_dir/$lim.new
+			user_message 'the file did not arrive intact and was removed; run LIMITS_ONLY=1 again'
+		fi
+	fi
+	ios_ssh /bin/sync
+	ios_ssh_try /sbin/umount /mnt8 > /dev/null 2>&1 || true
+	user_message 'rebooting; re-run the script to boot.'
+	ios_ssh /sbin/reboot
+	[[ -n "$lim_ok" ]] || exit 1
 	exit 0
 fi
 
